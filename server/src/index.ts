@@ -72,7 +72,33 @@ app.get('/api/ice-servers', async (_req: Request, res: Response) => {
   ];
 
   try {
-    // 1. Optional Metered.ca / OpenRelay dynamic TURN credentials via API key
+    // 1. Optional Cloudflare Realtime TURN (1,000 GB/month free)
+    const cfKeyId = (process.env.CLOUDFLARE_TURN_KEY_ID || process.env.TURN_KEY_ID || '').trim();
+    const cfApiToken = (process.env.CLOUDFLARE_TURN_API_TOKEN || process.env.TURN_KEY_API_TOKEN || '').trim();
+    if (cfKeyId && cfApiToken) {
+      const cfUrl = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(cfKeyId)}/credentials/generate-ice-servers`;
+      const cfRes = await fetch(cfUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${cfApiToken}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ ttl: 86400 })
+      });
+      if (cfRes.ok) {
+        const cfData: any = await cfRes.json();
+        const cfServers = Array.isArray(cfData?.iceServers)
+          ? cfData.iceServers
+          : (cfData?.iceServers ? [cfData.iceServers] : []);
+        if (cfServers.length > 0) {
+          return res.json({ iceServers: [...cfServers, ...defaultStunServers], turnActive: true, provider: 'cloudflare' });
+        }
+      } else {
+        console.warn(`[ICE] Cloudflare TURN API responded with HTTP ${cfRes.status}`);
+      }
+    }
+
+    // 2. Optional Metered.ca / OpenRelay dynamic TURN credentials via API key
     const rawDomain = (process.env.METERED_DOMAIN || process.env.METERED_APP_NAME || '').trim();
     const meteredApiKey = (process.env.METERED_API_KEY || '').trim();
     if (rawDomain && meteredApiKey) {
