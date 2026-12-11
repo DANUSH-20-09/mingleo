@@ -651,14 +651,15 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
           });
         }
       } else {
-        const unusedSender = senders.find(s => !s.track);
-        if (unusedSender) {
-          console.log(`[WebRTC] Assigning ${track.kind} track to unused sender`);
-          unusedSender.replaceTrack(track).catch(() => {});
-          const transceiver = pc.getTransceivers().find(t => t.sender === unusedSender);
-          if (transceiver) {
-            transceiver.direction = 'sendrecv';
-          }
+        const matchingTransceiver = pc.getTransceivers().find(
+          tr => !tr.sender.track && tr.receiver?.track?.kind === track.kind
+        );
+        if (matchingTransceiver) {
+          console.log(`[WebRTC] Assigning ${track.kind} track to matching ${track.kind} transceiver`);
+          matchingTransceiver.sender.replaceTrack(track).catch((err) => {
+            console.warn(`[WebRTC] Error assigning ${track.kind} track:`, err);
+          });
+          matchingTransceiver.direction = 'sendrecv';
           needsRenegotiation = true;
         } else {
           try {

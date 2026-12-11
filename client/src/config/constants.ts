@@ -23,12 +23,24 @@ export const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.sipgate.net:3478' },
 ];
 
+let dynamicIceServers: RTCIceServer[] = [];
+
 /**
- * Retrieves the current WebRTC ICE configuration, merging default STUN servers
- * with any active TURN relay credentials saved by the user in Settings or environment.
+ * Updates the runtime ICE/TURN server list fetched from the backend.
+ */
+export function setDynamicIceServers(servers: RTCIceServer[]): void {
+  if (Array.isArray(servers) && servers.length > 0) {
+    dynamicIceServers = servers;
+  }
+}
+
+/**
+ * Retrieves the current WebRTC ICE configuration, merging backend-provided TURN/STUN servers
+ * with default STUN servers and any local overrides.
  */
 export function getIceConfiguration(): RTCConfiguration {
-  const servers: RTCIceServer[] = [...DEFAULT_STUN_SERVERS];
+  const servers: RTCIceServer[] =
+    dynamicIceServers.length > 0 ? [...dynamicIceServers] : [...DEFAULT_STUN_SERVERS];
 
   try {
     // Check if user has saved custom TURN credentials in localStorage

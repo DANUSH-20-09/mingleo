@@ -60,36 +60,54 @@ app.get('/api/health', (_req: Request, res: Response) => {
 });
 
 // WebRTC ICE / TURN servers configuration endpoint
-app.get('/api/ice-servers', (_req: Request, res: Response) => {
-  const iceServers = [
+app.get('/api/ice-servers', async (_req: Request, res: Response) => {
+  const defaultStunServers: any[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
-    {
-      urls: [
-        'turn:openrelay.metered.ca:80',
-        'turn:openrelay.metered.ca:443',
-        'turn:openrelay.metered.ca:443?transport=tcp',
-        'turns:openrelay.metered.ca:443?transport=tcp'
-      ],
-      username: 'openrelayproject',
-      credential: 'openrelayproject'
-    },
-    {
-      urls: [
-        'turn:global.relay.metered.ca:80',
-        'turn:global.relay.metered.ca:443',
-        'turn:global.relay.metered.ca:443?transport=tcp',
-        'turns:global.relay.metered.ca:443?transport=tcp'
-      ],
-      username: 'openrelayproject',
-      credential: 'openrelayproject'
-    }
+    { urls: 'stun:global.stun.twilio.com:3478' }
   ];
-  res.json({ iceServers });
+
+  try {
+    // 1. Optional Metered.ca / OpenRelay dynamic TURN credentials via API key
+    const meteredDomain = process.env.METERED_DOMAIN;
+    const meteredApiKey = process.env.METERED_API_KEY;
+    if (meteredDomain && meteredApiKey) {
+      const url = `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`;
+      const response = await fetch(url);
+      if (response.ok) {
+        const dynamicServers = await response.json();
+        if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
+          return res.json({ iceServers: [...dynamicServers, ...defaultStunServers] });
+        }
+      }
+    }
+
+    // 2. Optional static TURN credentials via Render environment variables
+    const turnUrls = process.env.TURN_URLS || process.env.TURN_URL;
+    const turnUsername = process.env.TURN_USERNAME;
+    const turnCredential = process.env.TURN_CREDENTIAL;
+    if (turnUrls && turnUsername && turnCredential) {
+      const parsedUrls = turnUrls.split(',').map(u => u.trim()).filter(Boolean);
+      return res.json({
+        iceServers: [
+          {
+            urls: parsedUrls,
+            username: turnUsername,
+            credential: turnCredential
+          },
+          ...defaultStunServers
+        ]
+      });
+    }
+  } catch (err) {
+    console.warn('[ICE] Failed to load dynamic TURN servers, falling back to STUN:', err);
+  }
+
+  return res.json({ iceServers: defaultStunServers });
 });
 
 // Real-time matchmaking statistics

@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { SupportedLanguage, ChatMessage, ModerationWarning } from '../types';
+import { setDynamicIceServers } from '../config/constants';
 import { useSafety } from './SafetyContext';
 import { SoundEffects } from '../utils/soundEffects';
 
@@ -254,9 +255,18 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       alert(data.message);
     });
 
-    // Fetch initial stats silently from configured backend
+    // Fetch initial stats and ICE/TURN configuration silently from configured backend
     const apiBase = resolvedServerUrl === window.location.origin ? '' : resolvedServerUrl;
     if (apiBase) {
+      fetch(`${apiBase}/api/ice-servers`)
+        .then(res => res.json())
+        .then(data => {
+          if (Array.isArray(data?.iceServers)) {
+            setDynamicIceServers(data.iceServers);
+          }
+        })
+        .catch(() => {});
+
       fetch(`${apiBase}/api/stats`)
         .then(res => res.json())
         .then(data => {

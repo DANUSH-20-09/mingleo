@@ -33,6 +33,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
   const [hasActiveVideoTrack, setHasActiveVideoTrack] = useState<boolean>(() => {
     return !!stream && stream.getVideoTracks().some(t => t.readyState !== 'ended');
   });
+  const [hasDecodedFrame, setHasDecodedFrame] = useState<boolean>(() => isLocal);
 
   // Local audio is always muted to prevent feedback loop. Remote audio plays unmuted.
   const shouldMuteAudio = isLocal || isMuted || isRemoteMuted || muteVideoElement;
@@ -46,6 +47,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
       videoEl.srcObject = null;
       if (audioEl) audioEl.srcObject = null;
       setHasActiveVideoTrack(false);
+      setHasDecodedFrame(isLocal);
       return;
     }
 
@@ -53,6 +55,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
       const vTracks = stream.getVideoTracks();
       const hasLive = vTracks.length > 0 && vTracks.some(t => t.readyState !== 'ended');
       setHasActiveVideoTrack(hasLive);
+      if (isLocal || (videoEl.videoWidth > 0 && videoEl.readyState >= 2)) {
+        setHasDecodedFrame(true);
+      }
     };
 
     checkVideo();
@@ -63,19 +68,14 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
     }
     videoEl.autoplay = true;
     videoEl.playsInline = true;
+    videoEl.muted = true;
 
     // Attach stream to dedicated remote audio element if remote
-    if (!isLocal && audioEl && audioEl.srcObject !== stream) {
-      audioEl.srcObject = stream;
+    if (!isLocal && audioEl) {
+      if (audioEl.srcObject !== stream) {
+        audioEl.srcObject = stream;
+      }
       audioEl.autoplay = true;
-      audioEl.muted = shouldMuteAudio;
-      audioEl.volume = 1.0;
-    }
-
-    // For remote stream, video element is always muted to prevent duplicate audio/echo and guarantee zero autoplay blocks.
-    // The dedicated audioEl handles remote voice cleanly.
-    videoEl.muted = isLocal ? true : true;
-    if (audioEl) {
       audioEl.muted = shouldMuteAudio || isAudioRestricted;
       audioEl.volume = 1.0;
     }
@@ -83,6 +83,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
     const startPlayback = async () => {
       try {
         await videoEl.play();
+        if (isLocal || (videoEl.videoWidth > 0 && videoEl.readyState >= 2)) {
+          setHasDecodedFrame(true);
+        }
         if (!isLocal && audioEl) {
           audioEl.muted = shouldMuteAudio || isAudioRestricted;
           await audioEl.play().catch((err: any) => {
@@ -135,31 +138,52 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
 
   // Video is displayed whenever not disabled and stream has a video track
   const isDisplayingVideo = !isVideoOff && !!stream && hasActiveVideoTrack;
+  const showConnectingOverlay = isDisplayingVideo && !isLocal && !hasDecodedFrame;
 
   return (
     <div
       onClick={isAudioRestricted && !isLocal ? handleUnmute : undefined}
       className={`relative w-full h-full bg-slate-950 overflow-hidden rounded-2xl border border-slate-800/80 shadow-glass transition-colors select-none ${className}`}
     >
-      {/* Dedicated Invisible Audio Element for Uncompromised Remote Audio */}
-      {!isLocal && stream && (
+      {/* Dedicated Audio Element for Remote Voice (always mounted when remote; visually sr-only, not display:none) */}
+      {!isLocal && (
         <audio
           ref={audioRef}
           autoPlay
           playsInline
           muted={shouldMuteAudio || isAudioRestricted}
-          className="hidden"
+          className="sr-only"
         />
       )}
 
-      {/* Active Video Stream Element - Always mounted and rendering without artificial hiding */}
+      {/* Active Video Stream Element - Always muted so video autoplay is never blocked; audio plays via audioRef */}
       <video
         ref={videoRef}
         autoPlay
         playsInline
         webkit-playsinline="true"
         x5-playsinline="true"
-        muted={shouldMuteAudio || isAudioRestricted}
+        muted={true}
+        onLoadedMetadata={() => {
+          videoRef.current?.play().catch(() => {});
+          if (videoRef.current && videoRef.current.videoWidth > 0) {
+            setHasDecodedFrame(true);
+          }
+        }}
+        onLoadedData={() => {
+          if (videoRef.current && videoRef.current.videoWidth > 0) {
+            setHasDecodedFrame(true);
+          }
+        }}
+        onCanPlay={() => {
+          videoRef.current?.play().catch(() => {});
+          if (videoRef.current && videoRef.current.videoWidth > 0) {
+            setHasDecodedFrame(true);
+          }
+        }}
+        onPlaying={() => {
+          setHasDecodedFrame(true);
+        }}
         className={`w-full h-full ${
           isDisplayingVideo ? 'opacity-100 block' : 'opacity-0 pointer-events-none absolute inset-0'
         } ${
@@ -168,6 +192,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
             : `object-cover ${isMirrored ? 'video-mirrored' : ''}`
         }`}
       />
+
+      {/* Non-blocking status overlay while waiting for first remote keyframe */}
+      {showConnectingOverlay && (
+        <div className="absolute inset-0 z-10 pointer-events-none flex flex-col items-center justify-center bg-[#070b14]/85 text-slate-300 p-4 text-center">
+          <div className="w-12 h-12 rounded-full bg-slate-900 border border-cyan-500/40 flex items-center justify-center mb-2">
+            <User className="w-6 h-6 text-cyan-400 animate-pulse" />
+          </div>
+          <span className="text-xs font-semibold">Connecting video &amp; audio...</span>
+        </div>
+      )}
 
       {/* Camera Off or Waiting Placeholder Overlay */}
       {!isDisplayingVideo && (
