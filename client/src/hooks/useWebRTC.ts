@@ -353,14 +353,17 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
       }
 
       setRemoteStream(remoteAccumulator);
+      remoteAccumulator.dispatchEvent(new Event('tracksupdated'));
 
       event.track.onunmute = () => {
         console.log(`[WebRTC] Remote ${event.track.kind} track unmuted (media packets flowing)`);
+        remoteMediaStreamRef.current.dispatchEvent(new Event('tracksupdated'));
       };
 
       event.track.onended = () => {
         console.log(`[WebRTC] Remote ${event.track.kind} track ended`);
         remoteMediaStreamRef.current.removeTrack(event.track);
+        remoteMediaStreamRef.current.dispatchEvent(new Event('tracksupdated'));
       };
     };
 
@@ -574,24 +577,39 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
 
     const handleRemoteMediaStateChange = (data: { isAudioMuted?: boolean; isVideoDisabled?: boolean; from: string }) => {
       console.log('[WebRTC] Received remote media state change:', data);
+      const activeRemoteStream = remoteMediaStreamRef.current;
       if (typeof data.isAudioMuted === 'boolean') {
         setIsRemoteAudioMuted(data.isAudioMuted);
-        if (remoteStream) {
-          remoteStream.getAudioTracks().forEach(track => {
+        if (activeRemoteStream) {
+          activeRemoteStream.getAudioTracks().forEach(track => {
             track.enabled = !data.isAudioMuted;
           });
         }
       }
       if (typeof data.isVideoDisabled === 'boolean') {
         setIsRemoteVideoDisabled(data.isVideoDisabled);
-        if (remoteStream) {
-          remoteStream.getVideoTracks().forEach(track => {
+        if (activeRemoteStream) {
+          activeRemoteStream.getVideoTracks().forEach(track => {
             track.enabled = !data.isVideoDisabled;
           });
         }
       }
     };
 
+    const handleUnifiedSignal = async (data: { roomId?: string; from: string; sdp?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }) => {
+      const targetRoomId = data.roomId || matchData.roomId;
+      if (data.sdp) {
+        if (data.sdp.type === 'offer') {
+          await handleSignalOffer({ roomId: targetRoomId, from: data.from, sdp: data.sdp });
+        } else if (data.sdp.type === 'answer') {
+          await handleSignalAnswer({ roomId: targetRoomId, from: data.from, sdp: data.sdp });
+        }
+      } else if (data.candidate) {
+        await handleSignalIce({ roomId: targetRoomId, from: data.from, candidate: data.candidate });
+      }
+    };
+
+    socket.on('signal', handleUnifiedSignal);
     socket.on('signal_offer', handleSignalOffer);
     socket.on('signal_answer', handleSignalAnswer);
     socket.on('signal_ice', handleSignalIce);
@@ -599,6 +617,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
     socket.on('remote_media_state_change', handleRemoteMediaStateChange);
 
     return () => {
+      socket.off('signal', handleUnifiedSignal);
       socket.off('signal_offer', handleSignalOffer);
       socket.off('signal_answer', handleSignalAnswer);
       socket.off('signal_ice', handleSignalIce);

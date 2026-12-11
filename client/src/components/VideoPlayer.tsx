@@ -109,10 +109,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
 
     stream.addEventListener('addtrack', handleTrackChange);
     stream.addEventListener('removetrack', handleTrackChange);
+    stream.addEventListener('tracksupdated', handleTrackChange);
 
     return () => {
       stream.removeEventListener('addtrack', handleTrackChange);
       stream.removeEventListener('removetrack', handleTrackChange);
+      stream.removeEventListener('tracksupdated', handleTrackChange);
     };
   }, [stream, shouldMuteAudio, isAudioRestricted, isLocal]);
 

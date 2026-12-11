@@ -35,18 +35,83 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       notifyCounts();
     });
 
-    // Enqueue for strict matching
+    const resolvePartnerSocket = (to?: string, roomId?: string): Socket | undefined => {
+      if (to) {
+        const direct = io.sockets.sockets.get(to);
+        if (direct) return direct;
+      }
+      if (roomId) {
+        const room = store.getRoom(roomId);
+        if (room) {
+          const targetId = room.peerA === socket.id ? room.peerB : room.peerA;
+          if (targetId) return io.sockets.sockets.get(targetId);
+        }
+      }
+      const session = store.getSession(socket.id);
+      if (session?.partnerSocketId) {
+        return io.sockets.sockets.get(session.partnerSocketId);
+      }
+      return undefined;
+    };
+
+    const unpairSocket = (roomIdHint?: string, reason: string = 'Stranger disconnected') => {
+      matchmaker.dequeueUser(socket.id);
+      const session = store.getSession(socket.id);
+      const activeRoomId = roomIdHint || session?.currentRoomId;
+
+      if (activeRoomId) {
+        const room = store.removeRoom(activeRoomId);
+        if (room) {
+          const partnerId = room.peerA === socket.id ? room.peerB : room.peerA;
+          if (partnerId) {
+            io.to(partnerId).emit('partner_disconnected', {
+              roomId: room.roomId,
+              reason
+            });
+            io.to(partnerId).emit('partner-left');
+          }
+        }
+      }
+
+      if (session) {
+        session.currentRoomId = undefined;
+        session.partnerSocketId = undefined;
+        if (session.state !== 'in_queue') {
+          session.state = 'idle';
+        }
+      }
+    };
+
+    // Enqueue for strict matching (unpairs any stale room first)
+    const handleFindPartner = (data?: {
+      guestId?: string;
+      username?: string;
+      language?: SupportedLanguage;
+    }) => {
+      const existing = store.getSession(socket.id);
+      unpairSocket(undefined, 'Stranger switched to a new match');
+      matchmaker.enqueueUser(
+        socket,
+        data?.guestId || existing?.guestId || `guest_${socket.id.slice(0, 6)}`,
+        data?.username || existing?.username || `Viber_${Math.floor(1000 + Math.random() * 9000)}`,
+        data?.language || existing?.language || 'global'
+      );
+    };
+
     socket.on('join_queue', (data: {
       guestId: string;
       username: string;
       language: SupportedLanguage;
     }) => {
-      matchmaker.enqueueUser(
-        socket,
-        data.guestId,
-        data.username,
-        data.language
-      );
+      handleFindPartner(data);
+    });
+
+    socket.on('find', (data?: {
+      guestId?: string;
+      username?: string;
+      language?: SupportedLanguage;
+    }) => {
+      handleFindPartner(data);
     });
 
     // Leave matchmaking queue
@@ -56,16 +121,21 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       notifyCounts();
     });
 
-    // WebRTC Signaling: Offer
-    socket.on('signal_offer', (data: { roomId: string; to: string; sdp: any }) => {
-      let targetSocket = io.sockets.sockets.get(data.to);
-      if (!targetSocket && data.roomId) {
-        const room = store.getRoom(data.roomId);
-        if (room) {
-          const targetId = room.peerA === socket.id ? room.peerB : room.peerA;
-          if (targetId) targetSocket = io.sockets.sockets.get(targetId);
-        }
+    // Unified WebRTC signaling relay (sdp or candidate) + legacy event relays
+    socket.on('signal', (data: { roomId?: string; to?: string; sdp?: any; candidate?: any }) => {
+      const targetSocket = resolvePartnerSocket(data.to, data.roomId);
+      if (targetSocket) {
+        targetSocket.emit('signal', {
+          roomId: data.roomId,
+          from: socket.id,
+          sdp: data.sdp,
+          candidate: data.candidate
+        });
       }
+    });
+
+    socket.on('signal_offer', (data: { roomId: string; to: string; sdp: any }) => {
+      const targetSocket = resolvePartnerSocket(data.to, data.roomId);
       if (targetSocket) {
         targetSocket.emit('signal_offer', {
           roomId: data.roomId,
@@ -75,16 +145,8 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       }
     });
 
-    // WebRTC Signaling: Answer
     socket.on('signal_answer', (data: { roomId: string; to: string; sdp: any }) => {
-      let targetSocket = io.sockets.sockets.get(data.to);
-      if (!targetSocket && data.roomId) {
-        const room = store.getRoom(data.roomId);
-        if (room) {
-          const targetId = room.peerA === socket.id ? room.peerB : room.peerA;
-          if (targetId) targetSocket = io.sockets.sockets.get(targetId);
-        }
-      }
+      const targetSocket = resolvePartnerSocket(data.to, data.roomId);
       if (targetSocket) {
         targetSocket.emit('signal_answer', {
           roomId: data.roomId,
@@ -94,16 +156,8 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       }
     });
 
-    // WebRTC Signaling: ICE Candidate
     socket.on('signal_ice', (data: { roomId: string; to: string; candidate: any }) => {
-      let targetSocket = io.sockets.sockets.get(data.to);
-      if (!targetSocket && data.roomId) {
-        const room = store.getRoom(data.roomId);
-        if (room) {
-          const targetId = room.peerA === socket.id ? room.peerB : room.peerA;
-          if (targetId) targetSocket = io.sockets.sockets.get(targetId);
-        }
-      }
+      const targetSocket = resolvePartnerSocket(data.to, data.roomId);
       if (targetSocket) {
         targetSocket.emit('signal_ice', {
           roomId: data.roomId,
@@ -200,59 +254,36 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       }
     });
 
-    // Skip / Next button clicked
-    socket.on('next_partner', (data: { roomId?: string; requeue?: boolean }) => {
+    // Skip / Next button clicked (cleanly unpair, notify old partner, and immediately re-queue)
+    const handleNextPartner = (data: {
+      roomId?: string;
+      requeue?: boolean;
+      guestId?: string;
+      username?: string;
+      language?: SupportedLanguage;
+    } = {}) => {
+      unpairSocket(data.roomId, 'Stranger skipped to the next match');
+
       const session = store.getSession(socket.id);
-      const activeRoomId = data.roomId || (session ? session.currentRoomId : undefined);
+      const shouldRequeue = data.requeue !== false;
 
-      if (activeRoomId) {
-        const room = store.removeRoom(activeRoomId);
-        if (room) {
-          const partnerId = room.peerA === socket.id ? room.peerB : room.peerA;
-          if (partnerId) {
-            io.to(partnerId).emit('partner_disconnected', {
-              roomId: room.roomId,
-              reason: 'Stranger skipped to the next match'
-            });
-          }
-        }
-      }
-
-      if (session) {
-        session.currentRoomId = undefined;
-        session.partnerSocketId = undefined;
-        session.state = 'idle';
-
-        if (data.requeue) {
-          matchmaker.enqueueUser(socket, session.guestId, session.username, session.language);
-        }
+      if (shouldRequeue) {
+        matchmaker.enqueueUser(
+          socket,
+          data.guestId || session?.guestId || `guest_${socket.id.slice(0, 6)}`,
+          data.username || session?.username || `Viber_${Math.floor(1000 + Math.random() * 9000)}`,
+          data.language || session?.language || 'global'
+        );
       }
       notifyCounts();
-    });
+    };
+
+    socket.on('next_partner', handleNextPartner);
+    socket.on('next', handleNextPartner);
 
     // End call
-    socket.on('end_call', (data: { roomId?: string }) => {
-      const session = store.getSession(socket.id);
-      const activeRoomId = data.roomId || (session ? session.currentRoomId : undefined);
-
-      if (activeRoomId) {
-        const room = store.removeRoom(activeRoomId);
-        if (room) {
-          const partnerId = room.peerA === socket.id ? room.peerB : room.peerA;
-          if (partnerId) {
-            io.to(partnerId).emit('partner_disconnected', {
-              roomId: room.roomId,
-              reason: 'Stranger ended the call'
-            });
-          }
-        }
-      }
-
-      if (session) {
-        session.currentRoomId = undefined;
-        session.partnerSocketId = undefined;
-        session.state = 'idle';
-      }
+    socket.on('end_call', (data: { roomId?: string } = {}) => {
+      unpairSocket(data.roomId, 'Stranger ended the call');
       notifyCounts();
     });
 

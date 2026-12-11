@@ -79,13 +79,30 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [inQueueCount, setInQueueCount] = useState<number>(0);
 
   const socketRef = useRef<Socket | null>(null);
+  const usernameRef = useRef<string>(username);
+  const selectedLanguageRef = useRef<SupportedLanguage>(selectedLanguage);
+  const matchDataRef = useRef<MatchData | null>(matchData);
+
+  useEffect(() => {
+    usernameRef.current = username;
+  }, [username]);
+
+  useEffect(() => {
+    selectedLanguageRef.current = selectedLanguage;
+  }, [selectedLanguage]);
+
+  useEffect(() => {
+    matchDataRef.current = matchData;
+  }, [matchData]);
 
   const setUsername = (name: string) => {
+    usernameRef.current = name;
     setUsernameState(name);
     localStorage.setItem(USERNAME_KEY, name);
   };
 
   const setSelectedLanguage = (lang: SupportedLanguage) => {
+    selectedLanguageRef.current = lang;
     setSelectedLanguageState(lang);
     localStorage.setItem(LANGUAGE_KEY, lang);
   };
@@ -134,8 +151,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsConnected(true);
       socketInstance.emit('register', {
         guestId,
-        username,
-        language: selectedLanguage
+        username: usernameRef.current,
+        language: selectedLanguageRef.current
       });
     });
 
@@ -173,8 +190,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsConnected(true);
       socketInstance.emit('register', {
         guestId,
-        username,
-        language: selectedLanguage
+        username: usernameRef.current,
+        language: selectedLanguageRef.current
       });
     });
 
@@ -189,6 +206,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socketInstance.on('matched', (data: MatchData) => {
       console.log('[Socket] Matched with stranger:', data);
+      matchDataRef.current = data;
       setIsSearching(false);
       setMatchData(data);
       setMessages([]);
@@ -196,16 +214,21 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     socketInstance.on('partner_disconnected', (data: { roomId: string; reason: string }) => {
-      console.log('[Socket] Partner disconnected:', data.reason);
+      // Ignore stale disconnect notifications from an already-closed room
+      if (data?.roomId && matchDataRef.current && matchDataRef.current.roomId !== data.roomId) {
+        return;
+      }
+      console.log('[Socket] Partner disconnected:', data?.reason);
       SoundEffects.playSkipSound();
+      matchDataRef.current = null;
       setMatchData(null);
       // Seamless Omegle-style continuous matching: automatically find next stranger!
       setIsSearching(true);
       if (socketInstance.connected) {
         socketInstance.emit('join_queue', {
           guestId,
-          username,
-          language: selectedLanguage
+          username: usernameRef.current,
+          language: selectedLanguageRef.current
         });
       }
     });
@@ -284,7 +307,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const nextMatch = (requeue: boolean = true) => {
     SoundEffects.playSkipSound();
-    const roomId = matchData?.roomId;
+    const roomId = matchDataRef.current?.roomId || matchData?.roomId;
+    matchDataRef.current = null;
     setMatchData(null);
     setMessages([]);
 
@@ -292,7 +316,13 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setIsSearching(true);
     }
     if (socketRef.current && socketRef.current.connected) {
-      socketRef.current.emit('next_partner', { roomId, requeue });
+      socketRef.current.emit('next_partner', {
+        roomId,
+        requeue,
+        guestId,
+        username: usernameRef.current,
+        language: selectedLanguageRef.current
+      });
     } else if (requeue) {
       startSearch();
     }
@@ -300,7 +330,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const endCall = () => {
     SoundEffects.playSkipSound();
-    const roomId = matchData?.roomId;
+    const roomId = matchDataRef.current?.roomId || matchData?.roomId;
+    matchDataRef.current = null;
     setMatchData(null);
     setIsSearching(false);
     if (socketRef.current && socketRef.current.connected) {

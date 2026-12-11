@@ -152,7 +152,7 @@ export class Matchmaker {
       for (const entry of queue) {
         const socket = this.io.sockets.sockets.get(entry.socketId);
         const session = store.getSession(entry.socketId);
-        if (socket && socket.connected && session && session.state === 'in_queue') {
+        if (socket && socket.connected && session && session.state === 'in_queue' && !session.currentRoomId) {
           allEntries.push(entry);
         }
       }
@@ -207,7 +207,7 @@ export class Matchmaker {
     for (const entry of queue) {
       const socket = this.io.sockets.sockets.get(entry.socketId);
       const session = store.getSession(entry.socketId);
-      if (socket && socket.connected && session && session.state === 'in_queue') {
+      if (socket && socket.connected && session && session.state === 'in_queue' && !session.currentRoomId) {
         validEntries.push(entry);
       }
     }
