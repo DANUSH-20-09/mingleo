@@ -129,12 +129,12 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     window.location.hostname.startsWith('10.') ||
                     window.location.hostname.endsWith('.local');
 
+    const customStoredUrl = localStorage.getItem(SERVER_URL_KEY) || '';
     const resolvedServerUrl =
-      serverUrlState ||
-      (import.meta as any).env?.VITE_SERVER_URL ||
+      customStoredUrl ||
       (isLocal && (window.location.port === '5173' || window.location.port === '4173')
         ? `http://${window.location.hostname}:5001`
-        : window.location.origin);
+        : (import.meta as any).env?.VITE_SERVER_URL || serverUrlState || window.location.origin);
 
     const socketInstance = io(resolvedServerUrl, {
       transports: ['websocket', 'polling'],
