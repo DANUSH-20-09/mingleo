@@ -16,7 +16,8 @@ import {
   ShieldCheck,
   Info,
   PhoneOff,
-  SkipForward
+  SkipForward,
+  Video
 } from 'lucide-react';
 import { VideoPlayer } from './VideoPlayer';
 import { MingleoLogo } from './MingleoLogo';
@@ -57,6 +58,7 @@ interface MingleoLiveRoomProps {
   inQueueCount?: number;
   isRemoteAudioMuted?: boolean;
   isRemoteVideoDisabled?: boolean;
+  onSwitchToNearby?: () => void;
 }
 
 const ICEBREAKERS = [
@@ -103,6 +105,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   inQueueCount = 0,
   isRemoteAudioMuted = false,
   isRemoteVideoDisabled = false,
+  onSwitchToNearby,
 }) => {
   const [inputText, setInputText] = useState<string>('');
   const [autoReroll, setAutoReroll] = useState<boolean>(false);
@@ -318,6 +321,27 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             </div>
           )}
         </div>
+
+        {/* Mode Switcher */}
+        {onSwitchToNearby && (
+          <div className="flex items-center gap-1 p-1 rounded-full bg-[#11192e] border border-slate-700/80 text-xs">
+            <button
+              className="px-3 py-1 rounded-full bg-gradient-to-r from-purple-600 to-cyan-600 text-white font-bold flex items-center gap-1.5 shadow"
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">1-on-1 Video</span>
+              <span className="sm:hidden">1-on-1</span>
+            </button>
+            <button
+              onClick={onSwitchToNearby}
+              className="px-3 py-1 rounded-full text-slate-300 hover:text-white font-semibold flex items-center gap-1.5 transition-colors"
+              title="Switch to GPS Radius Group Voice (End-to-End Encrypted)"
+            >
+              <Radio className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Nearby Voice</span>
+            </button>
+          </div>
+        )}
 
         {/* Right: Language Selector Dropdown & Quick Modals */}
         <div className="flex items-center gap-2 sm:gap-2.5">

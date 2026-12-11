@@ -1,5 +1,6 @@
 import { Server, Socket } from 'socket.io';
 import { Matchmaker } from './matchmaker';
+import { NearbyRoomManager } from './nearbyRoom';
 import { store } from './store';
 import { analyzeTextContent } from './moderation';
 import { SupportedLanguage } from './types';
@@ -20,6 +21,7 @@ export function broadcastUserCounts(io: Server, matchmaker?: Matchmaker) {
 export function setupSignaling(io: Server, matchmaker: Matchmaker) {
   const notifyCounts = () => broadcastUserCounts(io, matchmaker);
   matchmaker.setOnCountUpdate(notifyCounts);
+  const nearbyManager = new NearbyRoomManager(io);
 
   // Periodic background heartbeat sync every 3 seconds
   setInterval(notifyCounts, 3000);
@@ -333,9 +335,46 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       }
     });
 
+    // Nearby GPS Radius Voice Room events (E2EE mesh signaling)
+    socket.on('nearby_join', (data: {
+      username?: string;
+      lat: number;
+      lng: number;
+      radiusKm?: number;
+      publicKeyJwk?: any;
+      isMuted?: boolean;
+    }) => {
+      nearbyManager.joinOrUpdate(socket, data);
+    });
+
+    socket.on('nearby_update_location', (data: {
+      lat: number;
+      lng: number;
+      radiusKm?: number;
+    }) => {
+      nearbyManager.joinOrUpdate(socket, data);
+    });
+
+    socket.on('nearby_signal', (data: { to: string; sdp?: any; candidate?: any }) => {
+      nearbyManager.relaySignal(socket, data);
+    });
+
+    socket.on('nearby_chat_encrypted', (data: { to: string; iv: string; ciphertext: string; id?: string; timestamp?: number }) => {
+      nearbyManager.relayEncryptedChat(socket, data);
+    });
+
+    socket.on('nearby_mute_state', (data: { isMuted: boolean }) => {
+      nearbyManager.updateMuteState(socket.id, !!data?.isMuted);
+    });
+
+    socket.on('nearby_leave', () => {
+      nearbyManager.handleLeave(socket.id);
+    });
+
     // Disconnect
     socket.on('disconnect', () => {
       console.log(`[Socket] User disconnected: ${socket.id}`);
+      nearbyManager.handleLeave(socket.id);
       matchmaker.handleDisconnect(socket.id);
       notifyCounts();
       setTimeout(notifyCounts, 100);

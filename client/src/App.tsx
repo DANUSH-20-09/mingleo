@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { MingleoLiveRoom } from './components/MingleoLiveRoom';
+import { NearbyVoiceRoom } from './components/NearbyVoiceRoom';
 import { MingleoIntroSplash } from './components/MingleoIntroSplash';
 import { SettingsModal } from './components/SettingsModal';
 import { CommunityGuidelinesModal } from './components/CommunityGuidelinesModal';
@@ -43,7 +44,9 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
   } = useSocket();
 
   const { activeWarning, clearWarning } = useSafety();
-  const { localStream, initializeMedia } = useMediaStream();
+  const { localStream, initializeMedia, stopMedia } = useMediaStream();
+
+  const [roomMode, setRoomMode] = useState<'video' | 'nearby'>('video');
 
   // Core WebRTC connection manager
   const {
@@ -202,41 +205,61 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
         <MingleoIntroSplash onComplete={() => setShowIntroSplash(false)} />
       )}
 
-      {/* 2. Unified Best Video Chat Interface (MingleoLiveRoom) */}
-      <MingleoLiveRoom
-        localStream={localStream}
-        remoteStream={remoteStream}
-        screenStream={screenStream}
-        isSearching={isSearching}
-        isConnected={isConnected}
-        isAudioMuted={isAudioMuted}
-        isVideoDisabled={isVideoDisabled}
-        isRemoteAudioMuted={isRemoteAudioMuted}
-        isRemoteVideoDisabled={isRemoteVideoDisabled}
-        isScreenSharing={isScreenSharing}
-        isRemoteScreenSharing={isRemoteScreenSharing}
-        isScreenShareSupported={isScreenShareSupported}
-        onToggleCam={handleToggleCam}
-        onToggleMic={handleToggleMic}
-        onStartScreenShare={startScreenShare}
-        onStopScreenShare={stopScreenShare}
-        onEndCall={handleEndCall}
-        onNext={handleNextMatch}
-        onStartChat={handleStartVideoChat}
-        messages={messages}
-        onSendMessage={sendMessage}
-        currentUserId={currentUserId}
-        selectedLanguage={selectedLanguage}
-        onSelectLanguage={setSelectedLanguage}
-        onOpenReport={() => setIsReportOpen(true)}
-        onOpenSettings={() => setIsSettingsOpen(true)}
-        onOpenGuidelines={() => setIsGuidelinesOpen(true)}
-        onOpenAbout={() => setIsAboutOpen(true)}
-        isSocketConnected={isSocketConnected}
-        onlineCount={onlineCount}
-        activeChattingCount={activeChattingCount}
-        inQueueCount={inQueueCount}
-      />
+      {/* 2. Mode View: 1-on-1 Video Chat OR GPS Radius Group Voice (E2EE) */}
+      {roomMode === 'nearby' ? (
+        <NearbyVoiceRoom
+          socket={socket}
+          username={_username}
+          isSocketConnected={isSocketConnected}
+          onlineCount={onlineCount}
+          onSwitchToVideo={() => {
+            setRoomMode('video');
+            initializeMedia().catch(() => {});
+          }}
+          onOpenGuidelines={() => setIsGuidelinesOpen(true)}
+          onOpenAbout={() => setIsAboutOpen(true)}
+        />
+      ) : (
+        <MingleoLiveRoom
+          localStream={localStream}
+          remoteStream={remoteStream}
+          screenStream={screenStream}
+          isSearching={isSearching}
+          isConnected={isConnected}
+          isAudioMuted={isAudioMuted}
+          isVideoDisabled={isVideoDisabled}
+          isRemoteAudioMuted={isRemoteAudioMuted}
+          isRemoteVideoDisabled={isRemoteVideoDisabled}
+          isScreenSharing={isScreenSharing}
+          isRemoteScreenSharing={isRemoteScreenSharing}
+          isScreenShareSupported={isScreenShareSupported}
+          onToggleCam={handleToggleCam}
+          onToggleMic={handleToggleMic}
+          onStartScreenShare={startScreenShare}
+          onStopScreenShare={stopScreenShare}
+          onEndCall={handleEndCall}
+          onNext={handleNextMatch}
+          onStartChat={handleStartVideoChat}
+          messages={messages}
+          onSendMessage={sendMessage}
+          currentUserId={currentUserId}
+          selectedLanguage={selectedLanguage}
+          onSelectLanguage={setSelectedLanguage}
+          onOpenReport={() => setIsReportOpen(true)}
+          onOpenSettings={() => setIsSettingsOpen(true)}
+          onOpenGuidelines={() => setIsGuidelinesOpen(true)}
+          onOpenAbout={() => setIsAboutOpen(true)}
+          isSocketConnected={isSocketConnected}
+          onlineCount={onlineCount}
+          activeChattingCount={activeChattingCount}
+          inQueueCount={inQueueCount}
+          onSwitchToNearby={() => {
+            endCall();
+            stopMedia();
+            setRoomMode('nearby');
+          }}
+        />
+      )}
 
       {/* Floating Moderation Toast */}
       <Toast warning={activeWarning} onDismiss={clearWarning} />
