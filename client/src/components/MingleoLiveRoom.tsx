@@ -97,7 +97,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   onOpenSettings,
   onOpenGuidelines,
   onOpenAbout,
-  isSocketConnected: _isSocketConnected = true,
+  isSocketConnected = true,
   onlineCount = 1,
   activeChattingCount = 0,
   inQueueCount = 0,
@@ -290,23 +290,33 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
         {/* Left: Brand Logo & Real-Time Strangers Online Counter */}
         <div className="flex items-center gap-2.5 sm:gap-3">
           <MingleoLogo size="md" />
-          <div
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold text-xs shadow-sm"
-            title={`Real-Time Server Status: ${onlineCount} online, ${activeChattingCount} chatting, ${inQueueCount} in queue`}
-          >
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-            <span className="font-mono text-emerald-300 font-black tracking-tight text-xs sm:text-sm">
-              {onlineCount}
-            </span>
-            <span className="text-[11px] text-emerald-200/90 font-semibold hidden xs:inline sm:inline">
-              {onlineCount === 1 ? 'Stranger Online' : 'Strangers Online'}
-            </span>
-            {activeChattingCount > 0 && (
-              <span className="text-[10px] text-cyan-300 font-medium ml-1 hidden md:inline px-1.5 py-0.5 rounded-full bg-cyan-950/60 border border-cyan-800/50">
-                {activeChattingCount} chatting
+          {isSocketConnected ? (
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold text-xs shadow-sm"
+              title={`Real-Time Server Status: ${onlineCount} online, ${activeChattingCount} chatting, ${inQueueCount} in queue`}
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+              <span className="font-mono text-emerald-300 font-black tracking-tight text-xs sm:text-sm">
+                {onlineCount}
               </span>
-            )}
-          </div>
+              <span className="text-[11px] text-emerald-200/90 font-semibold hidden xs:inline sm:inline">
+                {onlineCount === 1 ? 'Stranger Online' : 'Strangers Online'}
+              </span>
+              {activeChattingCount > 0 && (
+                <span className="text-[10px] text-cyan-300 font-medium ml-1 hidden md:inline px-1.5 py-0.5 rounded-full bg-cyan-950/60 border border-cyan-800/50">
+                  {activeChattingCount} chatting
+                </span>
+              )}
+            </div>
+          ) : (
+            <div
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-xs shadow-sm"
+              title="Connecting to matchmaking server..."
+            >
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              <span className="text-[11px] font-semibold">Connecting to server...</span>
+            </div>
+          )}
         </div>
 
         {/* Right: Language Selector Dropdown & Quick Modals */}
