@@ -73,23 +73,29 @@ app.get('/api/ice-servers', async (_req: Request, res: Response) => {
 
   try {
     // 1. Optional Metered.ca / OpenRelay dynamic TURN credentials via API key
-    const meteredDomain = process.env.METERED_DOMAIN;
-    const meteredApiKey = process.env.METERED_API_KEY;
-    if (meteredDomain && meteredApiKey) {
-      const url = `https://${meteredDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`;
+    const rawDomain = (process.env.METERED_DOMAIN || process.env.METERED_APP_NAME || '').trim();
+    const meteredApiKey = (process.env.METERED_API_KEY || '').trim();
+    if (rawDomain && meteredApiKey) {
+      let cleanDomain = rawDomain.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+      if (!cleanDomain.includes('.')) {
+        cleanDomain = `${cleanDomain}.metered.live`;
+      }
+      const url = `https://${cleanDomain}/api/v1/turn/credentials?apiKey=${encodeURIComponent(meteredApiKey)}`;
       const response = await fetch(url);
       if (response.ok) {
         const dynamicServers = await response.json();
         if (Array.isArray(dynamicServers) && dynamicServers.length > 0) {
-          return res.json({ iceServers: [...dynamicServers, ...defaultStunServers] });
+          return res.json({ iceServers: [...dynamicServers, ...defaultStunServers], turnActive: true });
         }
+      } else {
+        console.warn(`[ICE] Metered API responded with HTTP ${response.status} for domain ${cleanDomain}`);
       }
     }
 
     // 2. Optional static TURN credentials via Render environment variables
-    const turnUrls = process.env.TURN_URLS || process.env.TURN_URL;
-    const turnUsername = process.env.TURN_USERNAME;
-    const turnCredential = process.env.TURN_CREDENTIAL;
+    const turnUrls = (process.env.TURN_URLS || process.env.TURN_URL || '').trim();
+    const turnUsername = (process.env.TURN_USERNAME || '').trim();
+    const turnCredential = (process.env.TURN_CREDENTIAL || '').trim();
     if (turnUrls && turnUsername && turnCredential) {
       const parsedUrls = turnUrls.split(',').map(u => u.trim()).filter(Boolean);
       return res.json({
@@ -100,14 +106,15 @@ app.get('/api/ice-servers', async (_req: Request, res: Response) => {
             credential: turnCredential
           },
           ...defaultStunServers
-        ]
+        ],
+        turnActive: true
       });
     }
   } catch (err) {
     console.warn('[ICE] Failed to load dynamic TURN servers, falling back to STUN:', err);
   }
 
-  return res.json({ iceServers: defaultStunServers });
+  return res.json({ iceServers: defaultStunServers, turnActive: false });
 });
 
 // Real-time matchmaking statistics
