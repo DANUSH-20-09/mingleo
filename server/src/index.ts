@@ -5,6 +5,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { Matchmaker } from './matchmaker';
 import { setupSignaling } from './signaling';
+import { createAuthRouter } from './auth';
 import { store } from './store';
 import { analyzeTextContent } from './moderation';
 import { SUPPORTED_LANGUAGES } from './types';
@@ -31,6 +32,7 @@ app.use(cors({
 }));
 
 app.use(express.json());
+app.use('/api/auth', createAuthRouter());
 
 // Initialize Socket.io with robust timeouts and WebRTC signaling capabilities
 const io = new Server(server, {

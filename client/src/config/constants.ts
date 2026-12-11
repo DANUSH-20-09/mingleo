@@ -4,6 +4,28 @@ import { LanguageInfo, VideoQualityPreset } from '../types';
 export const APP_NAME = 'Mingleo';
 export const APP_TAGLINE = 'Random Video Chat • One click. A new connection.';
 
+/**
+ * Resolves the backend base URL cleanly for both local dev/preview and production.
+ */
+export function resolveApiBaseUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const stored = localStorage.getItem('vibeconnect_server_url') || '';
+  if (stored) return stored;
+
+  const isLocal =
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname.startsWith('192.168.') ||
+    window.location.hostname.startsWith('10.') ||
+    window.location.hostname.endsWith('.local');
+
+  if (isLocal && (window.location.port === '5173' || window.location.port === '4173')) {
+    return `http://${window.location.hostname}:5001`;
+  }
+
+  return (import.meta as any).env?.VITE_SERVER_URL || window.location.origin;
+}
+
 // WebRTC ICE Configuration (STUN & TURN relay servers for cross-device & mobile CGNAT traversal)
 export const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
   // 1. Google High-Speed Global STUN Servers

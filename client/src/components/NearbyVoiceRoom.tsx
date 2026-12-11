@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   Volume2,
   Video,
+  LogOut,
 } from 'lucide-react';
 import { Socket } from 'socket.io-client';
 import { MingleoLogo } from './MingleoLogo';
@@ -66,6 +67,8 @@ interface NearbyVoiceRoomProps {
   onSwitchToVideo: () => void;
   onOpenGuidelines?: () => void;
   onOpenAbout?: () => void;
+  authLabel?: string;
+  onLogout?: () => void;
 }
 
 const RADIUS_OPTIONS = [1, 5, 10, 25, 50];
@@ -78,6 +81,8 @@ export const NearbyVoiceRoom: React.FC<NearbyVoiceRoomProps> = ({
   onSwitchToVideo,
   onOpenGuidelines,
   onOpenAbout,
+  authLabel,
+  onLogout,
 }) => {
   const {
     isJoined,
@@ -193,6 +198,19 @@ export const NearbyVoiceRoom: React.FC<NearbyVoiceRoomProps> = ({
             >
               <Lock className="w-3.5 h-3.5 text-cyan-400" />
               <span>E2EE</span>
+            </button>
+          )}
+          {onLogout && (
+            <button
+              onClick={() => {
+                if (isJoined) leaveNearby();
+                onLogout();
+              }}
+              className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#131b30] hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/50 rounded-full text-xs font-semibold text-slate-300 hover:text-rose-200"
+              title={authLabel ? `Signed in as ${authLabel} — Sign Out` : 'Sign Out'}
+            >
+              <LogOut className="w-3.5 h-3.5 text-rose-400" />
+              <span className="hidden xl:inline max-w-[90px] truncate">{authLabel || 'Sign Out'}</span>
             </button>
           )}
         </div>

@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { MingleoLiveRoom } from './components/MingleoLiveRoom';
 import { NearbyVoiceRoom } from './components/NearbyVoiceRoom';
+import { AuthPage } from './components/AuthPage';
 import { MingleoIntroSplash } from './components/MingleoIntroSplash';
 import { SettingsModal } from './components/SettingsModal';
 import { CommunityGuidelinesModal } from './components/CommunityGuidelinesModal';
@@ -9,6 +10,7 @@ import { LoginModal } from './components/LoginModal';
 import { ReportModal } from './components/ReportModal';
 import { Toast } from './components/Toast';
 import { useSocket } from './context/SocketContext';
+import { useAuth } from './context/AuthContext';
 import { useSafety } from './context/SafetyContext';
 import { useMediaStream } from './context/MediaStreamContext';
 import { useWebRTC } from './hooks/useWebRTC';
@@ -43,8 +45,16 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     inQueueCount,
   } = useSocket();
 
+  const { user, isAuthenticated, logout } = useAuth();
   const { activeWarning, clearWarning } = useSafety();
   const { localStream, initializeMedia, stopMedia } = useMediaStream();
+
+  // Sync authenticated display name into SocketContext
+  useEffect(() => {
+    if (user?.name && user.name !== _username) {
+      _setUsername(user.name);
+    }
+  }, [user, _username, _setUsername]);
 
   const [roomMode, setRoomMode] = useState<'video' | 'nearby'>('video');
 
@@ -118,12 +128,13 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     };
   }, [matchData, settings.speechSafetyConsent, socket, selectedLanguage]);
 
-  // Auto-initialize media on load so local camera preview is ready immediately
+  // Auto-initialize media only once authenticated and in 1-on-1 video mode
   useEffect(() => {
+    if (!isAuthenticated || roomMode !== 'video') return;
     initializeMedia().catch((err) => {
       console.warn('Initial camera/mic setup waiting for user action:', err);
     });
-  }, [initializeMedia]);
+  }, [initializeMedia, isAuthenticated, roomMode]);
 
   const handleToggleCam = async () => {
     const videoTracks = localStream?.getVideoTracks() || [];
@@ -198,6 +209,12 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
   const isConnected = !!matchData;
   const currentUserId = socket?.id || guestId;
 
+  const handleLogout = () => {
+    endCall();
+    stopMedia();
+    logout();
+  };
+
   return (
     <>
       {/* 1. Cinematic Entry Intro Splash Animation */}
@@ -205,8 +222,10 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
         <MingleoIntroSplash onComplete={() => setShowIntroSplash(false)} />
       )}
 
-      {/* 2. Mode View: 1-on-1 Video Chat OR GPS Radius Group Voice (E2EE) */}
-      {roomMode === 'nearby' ? (
+      {/* 2. Authentication Page (Login / Sign Up / Google) or Active Room */}
+      {!isAuthenticated ? (
+        <AuthPage />
+      ) : roomMode === 'nearby' ? (
         <NearbyVoiceRoom
           socket={socket}
           username={_username}
@@ -218,6 +237,8 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
           }}
           onOpenGuidelines={() => setIsGuidelinesOpen(true)}
           onOpenAbout={() => setIsAboutOpen(true)}
+          authLabel={user ? user.name : 'Guest'}
+          onLogout={handleLogout}
         />
       ) : (
         <MingleoLiveRoom
@@ -258,6 +279,8 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
             stopMedia();
             setRoomMode('nearby');
           }}
+          authLabel={user ? user.name : 'Guest'}
+          onLogout={handleLogout}
         />
       )}
 

@@ -1,0 +1,217 @@
+import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  avatar?: string;
+  provider: 'email' | 'google';
+  passwordHash?: string;
+  createdAt: number;
+}
+
+const usersByEmail = new Map<string, AuthUser>();
+const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const [salt, keyHex] = storedHash.split(':');
+  if (!salt || !keyHex) return false;
+  const derived = crypto.scryptSync(password, salt, 64);
+  const storedBuf = Buffer.from(keyHex, 'hex');
+  if (derived.length !== storedBuf.length) return false;
+  return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+function signSessionToken(user: AuthUser): string {
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: user.id,
+      email: user.email,
+      name: user.name,
+      provider: user.provider,
+      exp: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    })
+  ).toString('base64url');
+  const signature = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+function verifySessionToken(token: string): { sub: string; email: string; name: string; exp: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expectedSig = crypto.createHmac('sha256', TOKEN_SECRET).update(payload).digest('base64url');
+  const sigBuf = Buffer.from(sig);
+  const expectedBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!parsed.exp || parsed.exp < Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeUser(user: AuthUser) {
+  return {
+    id: user.id,
+    name: user.name,
+    email: user.email,
+    avatar: user.avatar,
+    provider: user.provider,
+  };
+}
+
+export function createAuthRouter(): Router {
+  const router = Router();
+
+  // Public Google Client ID config for frontend GSI button
+  router.get('/config', (_req: Request, res: Response) => {
+    res.json({
+      googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+    });
+  });
+
+  // Email + Password Sign Up
+  router.post('/signup', (req: Request, res: Response) => {
+    const name = String(req.body?.name || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!name || name.length < 2) {
+      return res.status(400).json({ error: 'Please enter a display name (at least 2 characters).' });
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    }
+
+    if (usersByEmail.has(email)) {
+      return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
+    }
+
+    const user: AuthUser = {
+      id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+      name: name.slice(0, 32),
+      email,
+      provider: 'email',
+      passwordHash: hashPassword(password),
+      createdAt: Date.now(),
+    };
+    usersByEmail.set(email, user);
+
+    return res.status(201).json({
+      token: signSessionToken(user),
+      user: sanitizeUser(user),
+    });
+  });
+
+  // Email + Password Login
+  router.post('/login', (req: Request, res: Response) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (!email || !password) {
+      return res.status(400).json({ error: 'Email and password are required.' });
+    }
+
+    const user = usersByEmail.get(email);
+    if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    return res.json({
+      token: signSessionToken(user),
+      user: sanitizeUser(user),
+    });
+  });
+
+  // Google Sign-In ID Token verification via Google tokeninfo endpoint
+  router.post('/google', async (req: Request, res: Response) => {
+    const credential = String(req.body?.credential || '').trim();
+    if (!credential) {
+      return res.status(400).json({ error: 'Missing Google credential token.' });
+    }
+
+    try {
+      const verifyRes = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+      );
+      if (!verifyRes.ok) {
+        return res.status(401).json({ error: 'Invalid or expired Google Sign-In token.' });
+      }
+
+      const info: any = await verifyRes.json();
+      const expectedClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+      if (expectedClientId && info.aud !== expectedClientId) {
+        return res.status(401).json({ error: 'Google token audience mismatch.' });
+      }
+
+      const email = String(info.email || '').trim().toLowerCase();
+      if (!email || info.email_verified === 'false') {
+        return res.status(401).json({ error: 'Verified Google email is required.' });
+      }
+
+      const existing = usersByEmail.get(email);
+      const user: AuthUser = existing
+        ? {
+            ...existing,
+            name: String(info.name || existing.name).slice(0, 32),
+            avatar: info.picture || existing.avatar,
+          }
+        : {
+            id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+            name: String(info.name || email.split('@')[0]).slice(0, 32),
+            email,
+            avatar: info.picture,
+            provider: 'google',
+            createdAt: Date.now(),
+          };
+      usersByEmail.set(email, user);
+
+      return res.json({
+        token: signSessionToken(user),
+        user: sanitizeUser(user),
+      });
+    } catch (err) {
+      console.error('[Auth] Google token verification error:', err);
+      return res.status(500).json({ error: 'Failed to verify Google Sign-In. Please try again.' });
+    }
+  });
+
+  // Validate existing session token
+  router.get('/me', (req: Request, res: Response) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const decoded = verifySessionToken(token);
+    if (!decoded) {
+      return res.status(401).json({ error: 'Session expired or invalid.' });
+    }
+    const user = usersByEmail.get(decoded.email);
+    if (!user) {
+      return res.json({
+        user: {
+          id: decoded.sub,
+          name: decoded.name,
+          email: decoded.email,
+          provider: 'email',
+        },
+      });
+    }
+    return res.json({ user: sanitizeUser(user) });
+  });
+
+  return router;
+}

@@ -17,7 +17,8 @@ import {
   Info,
   PhoneOff,
   SkipForward,
-  Video
+  Video,
+  LogOut
 } from 'lucide-react';
 import { VideoPlayer } from './VideoPlayer';
 import { MingleoLogo } from './MingleoLogo';
@@ -59,6 +60,8 @@ interface MingleoLiveRoomProps {
   isRemoteAudioMuted?: boolean;
   isRemoteVideoDisabled?: boolean;
   onSwitchToNearby?: () => void;
+  authLabel?: string;
+  onLogout?: () => void;
 }
 
 const ICEBREAKERS = [
@@ -106,6 +109,8 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   isRemoteAudioMuted = false,
   isRemoteVideoDisabled = false,
   onSwitchToNearby,
+  authLabel,
+  onLogout,
 }) => {
   const [inputText, setInputText] = useState<string>('');
   const [autoReroll, setAutoReroll] = useState<boolean>(false);
@@ -411,6 +416,18 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             >
               <Settings className="w-3.5 h-3.5 text-cyan-400" />
               <span className="hidden sm:inline">Settings</span>
+            </button>
+          )}
+
+          {/* Account / Sign Out Button */}
+          {onLogout && (
+            <button
+              onClick={onLogout}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#131b30] hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/50 rounded-full text-xs font-semibold text-slate-300 hover:text-rose-200 shadow-sm transition-all flex items-center gap-1.5"
+              title={authLabel ? `Signed in as ${authLabel} — Sign Out` : 'Sign Out'}
+            >
+              <LogOut className="w-3.5 h-3.5 text-rose-400" />
+              <span className="hidden xl:inline max-w-[90px] truncate">{authLabel || 'Sign Out'}</span>
             </button>
           )}
         </div>

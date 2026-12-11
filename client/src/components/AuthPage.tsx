@@ -1,0 +1,282 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { Mail, Lock, User, Eye, EyeOff, ArrowRight, AlertCircle } from 'lucide-react';
+import { MingleoLogo } from './MingleoLogo';
+import { useAuth } from '../context/AuthContext';
+
+export const AuthPage: React.FC = () => {
+  const { googleClientId, login, signup, loginWithGoogle, continueAsGuest } = useAuth();
+
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!googleClientId || !googleBtnRef.current) return;
+
+    const initGoogleButton = () => {
+      const g = (window as any).google;
+      if (!g?.accounts?.id || !googleBtnRef.current) return;
+
+      g.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: async (response: { credential?: string }) => {
+          if (!response?.credential) return;
+          setErrorMsg(null);
+          setIsSubmitting(true);
+          try {
+            await loginWithGoogle(response.credential);
+          } catch (err: any) {
+            setErrorMsg(err?.message || 'Google Sign-In failed.');
+          } finally {
+            setIsSubmitting(false);
+          }
+        },
+      });
+
+      googleBtnRef.current.innerHTML = '';
+      g.accounts.id.renderButton(googleBtnRef.current, {
+        theme: 'filled_black',
+        size: 'large',
+        shape: 'pill',
+        width: 340,
+        text: mode === 'signup' ? 'signup_with' : 'continue_with',
+      });
+    };
+
+    if ((window as any).google?.accounts?.id) {
+      initGoogleButton();
+      return;
+    }
+
+    const existingScript = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
+    if (existingScript) {
+      existingScript.addEventListener('load', initGoogleButton);
+      return () => existingScript.removeEventListener('load', initGoogleButton);
+    }
+
+    const script = document.createElement('script');
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = initGoogleButton;
+    document.head.appendChild(script);
+  }, [googleClientId, loginWithGoogle, mode]);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setIsSubmitting(true);
+    try {
+      if (mode === 'signup') {
+        await signup(name, email, password);
+      } else {
+        await login(email, password);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Authentication failed. Please try again.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleFallbackGoogleClick = () => {
+    setErrorMsg(
+      'Google Sign-In needs GOOGLE_CLIENT_ID configured in your backend environment variables (Google Cloud OAuth Web Client ID).'
+    );
+  };
+
+  return (
+    <div className="min-h-screen bg-[#070b14] text-slate-100 flex items-center justify-center p-4 relative overflow-hidden">
+      <div className="absolute top-0 left-1/4 w-[480px] h-[480px] rounded-full bg-purple-600/15 blur-[140px] pointer-events-none" />
+      <div className="absolute bottom-0 right-1/4 w-[480px] h-[480px] rounded-full bg-cyan-600/15 blur-[140px] pointer-events-none" />
+
+      <div className="w-full max-w-md bg-[#0c1222]/95 border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 relative z-10 backdrop-blur-xl">
+        {/* Brand Header */}
+        <div className="text-center space-y-2">
+          <div className="flex justify-center">
+            <MingleoLogo size="lg" />
+          </div>
+          <h1 className="text-xl font-extrabold text-white tracking-tight">
+            {mode === 'login' ? 'Welcome back' : 'Create your Mingleo account'}
+          </h1>
+          <p className="text-xs text-slate-400">
+            {mode === 'login'
+              ? 'Sign in to join live video chat & nearby encrypted voice.'
+              : 'Sign up in seconds to start meeting people worldwide.'}
+          </p>
+        </div>
+
+        {/* Mode Switcher Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#080d1a] border border-slate-800 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setMode('login');
+              setErrorMsg(null);
+            }}
+            className={`py-2 rounded-lg transition-all ${
+              mode === 'login'
+                ? 'bg-gradient-to-r from-purple-600 to-cyan-600 text-white shadow'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Login
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMode('signup');
+              setErrorMsg(null);
+            }}
+            className={`py-2 rounded-lg transition-all ${
+              mode === 'signup'
+                ? 'bg-gradient-to-r from-purple-600 to-cyan-600 text-white shadow'
+                : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            Sign Up
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
+        {/* Continue with Google */}
+        <div className="space-y-3">
+          {googleClientId ? (
+            <div ref={googleBtnRef} className="flex justify-center min-h-[44px]" />
+          ) : (
+            <button
+              type="button"
+              onClick={handleFallbackGoogleClick}
+              className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow transition-colors"
+            >
+              <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="#4285F4"
+                  d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14z"
+                />
+                <path
+                  fill="#EA4335"
+                  d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
+                />
+              </svg>
+              <span>{mode === 'signup' ? 'Sign up with Google' : 'Continue with Google'}</span>
+            </button>
+          )}
+
+          <div className="flex items-center gap-3 text-[11px] text-slate-500">
+            <span className="flex-1 h-px bg-slate-800" />
+            <span>or with email</span>
+            <span className="flex-1 h-px bg-slate-800" />
+          </div>
+        </div>
+
+        {/* Email & Password Form */}
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          {mode === 'signup' && (
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                Display Name
+              </label>
+              <div className="relative">
+                <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={32}
+                  value={name}
+                  onChange={e => setName(e.target.value)}
+                  placeholder="Enter your name"
+                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+              Email Address
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={e => setEmail(e.target.value)}
+                placeholder="you@example.com"
+                className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+              Password
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type={showPassword ? 'text' : 'password'}
+                required
+                minLength={6}
+                value={password}
+                onChange={e => setPassword(e.target.value)}
+                placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}
+                className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(s => !s)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                aria-label="Toggle password visibility"
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs sm:text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+          >
+            <span>{isSubmitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </form>
+
+        {/* Guest Continue Option */}
+        <div className="pt-2 border-t border-slate-800/80 text-center">
+          <button
+            type="button"
+            onClick={continueAsGuest}
+            className="text-xs text-slate-400 hover:text-cyan-300 font-semibold transition-colors"
+          >
+            Continue anonymously as Guest &rarr;
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

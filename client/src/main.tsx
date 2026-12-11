@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import ReactDOM from 'react-dom/client';
 import { AppContent } from './App';
 import { ThemeProvider } from './context/ThemeContext';
+import { AuthProvider } from './context/AuthContext';
 import { SafetyProvider } from './context/SafetyContext';
 import { SocketProvider } from './context/SocketContext';
 import { MediaStreamProvider } from './context/MediaStreamContext';
@@ -30,16 +31,18 @@ const Root: React.FC = () => {
   return (
     <React.StrictMode>
       <ThemeProvider>
-        <SafetyProvider>
-          <SocketProvider>
-            <MediaStreamProvider settings={settings}>
-              <AppContent
-                settings={settings}
-                onUpdateSettings={handleUpdateSettings}
-              />
-            </MediaStreamProvider>
-          </SocketProvider>
-        </SafetyProvider>
+        <AuthProvider>
+          <SafetyProvider>
+            <SocketProvider>
+              <MediaStreamProvider settings={settings}>
+                <AppContent
+                  settings={settings}
+                  onUpdateSettings={handleUpdateSettings}
+                />
+              </MediaStreamProvider>
+            </SocketProvider>
+          </SafetyProvider>
+        </AuthProvider>
       </ThemeProvider>
     </React.StrictMode>
   );
