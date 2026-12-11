@@ -112,16 +112,19 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     window.location.hostname.startsWith('10.') ||
                     window.location.hostname.endsWith('.local');
 
-    const serverUrl = serverUrlState || (import.meta as any).env?.VITE_SERVER_URL ||
+    const resolvedServerUrl =
+      serverUrlState ||
+      (import.meta as any).env?.VITE_SERVER_URL ||
       (isLocal && (window.location.port === '5173' || window.location.port === '4173')
         ? `http://${window.location.hostname}:5001`
         : window.location.origin);
 
-    const socketInstance = io(serverUrl, {
+    const socketInstance = io(resolvedServerUrl, {
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 10,
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
-      timeout: 8000,
+      reconnectionDelayMax: 5000,
+      timeout: 15000,
     });
 
     socketRef.current = socketInstance;
@@ -129,7 +132,6 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socketInstance.on('connect', () => {
       setIsConnected(true);
-      console.log('[Socket] Connected to VibeConnect signaling server at', serverUrl);
       socketInstance.emit('register', {
         guestId,
         username,
@@ -137,9 +139,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     });
 
-    socketInstance.on('connect_error', (err) => {
+    socketInstance.on('connect_error', () => {
       setIsConnected(false);
-      console.warn('[Socket] Connection failed to signaling server at', serverUrl, err.message);
     });
 
     socketInstance.on('disconnect', () => {
@@ -149,7 +150,6 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setOnlineCount(1);
       setActiveChattingCount(0);
       setInQueueCount(0);
-      console.log('[Socket] Disconnected from signaling server.');
     });
 
     socketInstance.on('user_count_update', (data: {
@@ -171,7 +171,6 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socketInstance.on('reconnect', () => {
       setIsConnected(true);
-      console.log('[Socket] Reconnected to signaling server.');
       socketInstance.emit('register', {
         guestId,
         username,
@@ -232,10 +231,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       alert(data.message);
     });
 
-    // Fetch initial server stats
-    const apiBase = (isLocal && (window.location.port === '5173' || window.location.port === '4173'))
-      ? `http://${window.location.hostname}:5001`
-      : (serverUrlState || '');
+    // Fetch initial stats silently from configured backend
+    const apiBase = resolvedServerUrl === window.location.origin ? '' : resolvedServerUrl;
     if (apiBase) {
       fetch(`${apiBase}/api/stats`)
         .then(res => res.json())

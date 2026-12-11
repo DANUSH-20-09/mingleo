@@ -293,7 +293,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
           {isSocketConnected ? (
             <div
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold text-xs shadow-sm"
-              title={`Real-Time Server Status: ${onlineCount} online, ${activeChattingCount} chatting, ${inQueueCount} in queue`}
+              title={`Live Network Status: ${onlineCount} online, ${activeChattingCount} chatting, ${inQueueCount} in queue`}
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
               <span className="font-mono text-emerald-300 font-black tracking-tight text-xs sm:text-sm">
@@ -311,10 +311,10 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
           ) : (
             <div
               className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-xs shadow-sm"
-              title="Connecting to matchmaking server..."
+              title="Connecting to matchmaking network..."
             >
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
-              <span className="text-[11px] font-semibold">Connecting to server...</span>
+              <span className="text-[11px] font-semibold">Connecting...</span>
             </div>
           )}
         </div>
