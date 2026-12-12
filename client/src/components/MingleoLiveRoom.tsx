@@ -114,7 +114,6 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   const [isLangOpen, setIsLangOpen] = useState<boolean>(false);
   const [hasDisconnected, setHasDisconnected] = useState<boolean>(false);
   const [localWarning, setLocalWarning] = useState<string | null>(null);
-  const [isFlashActive, setIsFlashActive] = useState<boolean>(false);
 
   const wasConnectedRef = useRef<boolean>(false);
   const userExitedCallRef = useRef<boolean>(false);
@@ -242,36 +241,6 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
     inputRef.current?.focus();
   };
 
-  // Take Snapshot function with shutter flash effect
-  const handleTakeSnapshot = () => {
-    const videos = document.querySelectorAll('video');
-    const targetVideo = (videos[0] as HTMLVideoElement) || (videos[1] as HTMLVideoElement);
-    if (!targetVideo || !targetVideo.videoWidth) {
-      alert('Camera feed is not ready for snapshot yet.');
-      return;
-    }
-
-    setIsFlashActive(true);
-    setTimeout(() => setIsFlashActive(false), 200);
-
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = targetVideo.videoWidth;
-      canvas.height = targetVideo.videoHeight;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(targetVideo, 0, 0, canvas.width, canvas.height);
-        const dataUrl = canvas.toDataURL('image/png');
-        const link = document.createElement('a');
-        link.href = dataUrl;
-        link.download = `mingleo-snapshot-${Date.now()}.png`;
-        link.click();
-      }
-    } catch (err) {
-      console.error('Failed to take snapshot:', err);
-    }
-  };
-
   // Compute text for Skip Action Button
   const skipButtonText = !isConnected && !isSearching
     ? 'New Chat'
@@ -281,11 +250,6 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
 
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col font-sans select-none relative overflow-x-hidden">
-      {/* Shutter flash animation overlay */}
-      {isFlashActive && (
-        <div className="fixed inset-0 z-50 bg-white opacity-80 pointer-events-none transition-opacity duration-200" />
-      )}
-
       {/* Ambient glowing radial backdrop */}
       <div className="absolute top-0 left-1/4 w-[500px] h-[500px] rounded-full bg-blue-600/10 blur-[140px] pointer-events-none -z-10" />
       <div className="absolute bottom-10 right-1/4 w-[450px] h-[450px] rounded-full bg-purple-600/10 blur-[140px] pointer-events-none -z-10" />
@@ -586,7 +550,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               </button>
             </div>
 
-            {/* Media Action Buttons: Mic, Cam, Screen Share, Snapshot, Icebreaker */}
+            {/* Media Action Buttons: Mic, Cam, Screen Share, Icebreaker */}
             <div className="flex items-center gap-2 sm:gap-2.5">
               {/* Mic Toggle Button (Fixed mute/unmute state with visual feedback) */}
               <button
@@ -631,16 +595,6 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                   <span className="hidden sm:inline">{isScreenSharing ? 'Sharing' : 'Screen Share'}</span>
                 </button>
               )}
-
-              {/* Take Snapshot Button */}
-              <button
-                onClick={handleTakeSnapshot}
-                className="px-3 py-2 rounded-xl bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm"
-                title="Save a snapshot of the conversation"
-              >
-                <Camera className="w-4 h-4 text-pink-400" />
-                <span className="hidden md:inline">Snapshot</span>
-              </button>
 
               {/* Icebreaker Topic Generator Button */}
               <button
