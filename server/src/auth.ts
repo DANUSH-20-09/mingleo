@@ -1,5 +1,6 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
+import { store } from './store';
 
 export interface AuthUser {
   id: string;
@@ -9,13 +10,23 @@ export interface AuthUser {
   provider: 'email' | 'google';
   passwordHash?: string;
   createdAt: number;
+  lastLoginAt?: number;
 }
 
 const usersByEmail = new Map<string, AuthUser>();
-const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
-if (!process.env.AUTH_SECRET) {
+
+function resolveTokenSecret(): string {
+  const explicit = (process.env.AUTH_SECRET || '').trim();
+  if (explicit) return explicit;
+  const supabaseKey = (process.env.SUPABASE_SERVICE_KEY || '').trim();
+  if (supabaseKey) {
+    return crypto.createHmac('sha256', 'mingleo-token-key-v1').update(supabaseKey).digest('hex');
+  }
   console.warn('[Auth] AUTH_SECRET is not set; using ephemeral secret (sessions reset on server restart).');
+  return crypto.randomBytes(32).toString('hex');
 }
+
+const TOKEN_SECRET = resolveTokenSecret();
 
 const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
@@ -88,7 +99,78 @@ function sanitizeUser(user: AuthUser) {
     email: user.email,
     avatar: user.avatar,
     provider: user.provider,
+    createdAt: user.createdAt,
+    lastLoginAt: user.lastLoginAt,
   };
+}
+
+function mapDbRowToUser(row: any): AuthUser {
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email).toLowerCase(),
+    avatar: row.avatar || undefined,
+    provider: row.provider === 'google' ? 'google' : 'email',
+    passwordHash: row.password_hash || undefined,
+    createdAt: Number(row.created_at) || Date.now(),
+    lastLoginAt: Number(row.last_login_at) || Number(row.created_at) || Date.now(),
+  };
+}
+
+async function findUserByEmail(email: string): Promise<AuthUser | undefined> {
+  const supabase = store.getSupabaseClient();
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('mingleo_users')
+        .select('*')
+        .eq('email', email)
+        .maybeSingle();
+      if (!error && data) {
+        const mapped = mapDbRowToUser(data);
+        usersByEmail.set(email, mapped);
+        return mapped;
+      }
+      if (error) {
+        console.warn('[Auth] Supabase lookup note:', error.message);
+      }
+    } catch (err) {
+      console.warn('[Auth] Supabase lookup exception, using memory fallback:', err);
+    }
+  }
+  return usersByEmail.get(email);
+}
+
+async function saveUserToStore(user: AuthUser): Promise<void> {
+  const record: AuthUser = {
+    ...user,
+    lastLoginAt: user.lastLoginAt || Date.now(),
+  };
+  usersByEmail.set(record.email, record);
+
+  const supabase = store.getSupabaseClient();
+  if (supabase) {
+    try {
+      const { error } = await supabase.from('mingleo_users').upsert(
+        {
+          id: record.id,
+          name: record.name,
+          email: record.email,
+          avatar: record.avatar || null,
+          provider: record.provider,
+          password_hash: record.passwordHash || null,
+          created_at: record.createdAt,
+          last_login_at: record.lastLoginAt,
+        },
+        { onConflict: 'email' }
+      );
+      if (error) {
+        console.warn('[Auth] Supabase save note:', error.message);
+      }
+    } catch (err) {
+      console.warn('[Auth] Supabase save exception, stored in memory fallback:', err);
+    }
+  }
 }
 
 export function createAuthRouter(): Router {
@@ -101,70 +183,131 @@ export function createAuthRouter(): Router {
     });
   });
 
-  // Email + Password Sign Up
-  router.post('/signup', (req: Request, res: Response) => {
-    const clientIp = req.ip || 'unknown';
-    if (!checkAuthRateLimit(clientIp)) {
-      return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
-    }
-
-    const name = String(req.body?.name || '').trim();
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
-
-    if (!name || name.length < 2) {
-      return res.status(400).json({ error: 'Please enter a display name (at least 2 characters).' });
-    }
-    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({ error: 'Please enter a valid email address.' });
-    }
-    if (password.trim().length < 6 || password.length > 128) {
-      return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
-    }
-
-    if (usersByEmail.has(email)) {
-      return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
-    }
-
-    const user: AuthUser = {
-      id: `usr_${crypto.randomBytes(8).toString('hex')}`,
-      name: name.slice(0, 32),
-      email,
-      provider: 'email',
-      passwordHash: hashPassword(password),
-      createdAt: Date.now(),
-    };
-    usersByEmail.set(email, user);
-
-    return res.status(201).json({
-      token: signSessionToken(user),
-      user: sanitizeUser(user),
+  // Safe auth persistence status check (no PII or secrets exposed)
+  router.get('/status', (_req: Request, res: Response) => {
+    res.json({
+      persistence: store.getSupabaseClient() ? 'supabase' : 'memory',
     });
   });
 
-  // Email + Password Login
-  router.post('/login', (req: Request, res: Response) => {
-    const clientIp = req.ip || 'unknown';
-    if (!checkAuthRateLimit(clientIp)) {
-      return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
+  // Admin-protected registered users listing (never exposes password hashes)
+  router.get('/users', async (req: Request, res: Response) => {
+    const adminKey = (process.env.ADMIN_KEY || '').trim();
+    const providedKey = String(req.headers['x-admin-key'] || '').trim();
+    if (!adminKey || providedKey !== adminKey) {
+      return res.status(403).json({ error: 'Forbidden: valid admin key required.' });
     }
 
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
-
-    if (!email || email.length > 254 || !password || password.length > 128) {
-      return res.status(400).json({ error: 'Valid email and password are required.' });
+    const supabase = store.getSupabaseClient();
+    if (supabase) {
+      try {
+        const { data, error } = await supabase
+          .from('mingleo_users')
+          .select('id, name, email, avatar, provider, created_at, last_login_at')
+          .order('created_at', { ascending: false })
+          .limit(500);
+        if (!error && Array.isArray(data)) {
+          return res.json({
+            source: 'supabase',
+            count: data.length,
+            users: data.map((row: any) => sanitizeUser(mapDbRowToUser(row))),
+          });
+        }
+      } catch (err) {
+        console.warn('[Auth] Supabase list users error:', err);
+      }
     }
 
-    const user = usersByEmail.get(email);
-    if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
-    }
-
+    const memUsers = Array.from(usersByEmail.values())
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(sanitizeUser);
     return res.json({
-      token: signSessionToken(user),
-      user: sanitizeUser(user),
+      source: 'memory',
+      count: memUsers.length,
+      users: memUsers,
     });
+  });
+
+  // Email + Password Sign Up
+  router.post('/signup', async (req: Request, res: Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkAuthRateLimit(clientIp)) {
+        return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
+      }
+
+      const name = String(req.body?.name || '').trim();
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+
+      if (!name || name.length < 2) {
+        return res.status(400).json({ error: 'Please enter a display name (at least 2 characters).' });
+      }
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+      if (password.trim().length < 6 || password.length > 128) {
+        return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      }
+
+      const existing = await findUserByEmail(email);
+      if (existing) {
+        return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
+      }
+
+      const now = Date.now();
+      const user: AuthUser = {
+        id: `usr_${crypto.randomBytes(8).toString('hex')}`,
+        name: name.slice(0, 32),
+        email,
+        provider: 'email',
+        passwordHash: hashPassword(password),
+        createdAt: now,
+        lastLoginAt: now,
+      };
+      await saveUserToStore(user);
+
+      return res.status(201).json({
+        token: signSessionToken(user),
+        user: sanitizeUser(user),
+      });
+    } catch (err) {
+      console.error('[Auth] Signup error:', err);
+      return res.status(500).json({ error: 'Could not create account. Please try again.' });
+    }
+  });
+
+  // Email + Password Login
+  router.post('/login', async (req: Request, res: Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkAuthRateLimit(clientIp)) {
+        return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
+      }
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const password = String(req.body?.password || '');
+
+      if (!email || email.length > 254 || !password || password.length > 128) {
+        return res.status(400).json({ error: 'Valid email and password are required.' });
+      }
+
+      const user = await findUserByEmail(email);
+      if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      user.lastLoginAt = Date.now();
+      await saveUserToStore(user);
+
+      return res.json({
+        token: signSessionToken(user),
+        user: sanitizeUser(user),
+      });
+    } catch (err) {
+      console.error('[Auth] Login error:', err);
+      return res.status(500).json({ error: 'Login failed. Please try again.' });
+    }
   });
 
   // Google Sign-In ID Token verification via Google tokeninfo endpoint
@@ -199,12 +342,14 @@ export function createAuthRouter(): Router {
         return res.status(401).json({ error: 'Verified Google email is required.' });
       }
 
-      const existing = usersByEmail.get(email);
+      const now = Date.now();
+      const existing = await findUserByEmail(email);
       const user: AuthUser = existing
         ? {
             ...existing,
             name: String(info.name || existing.name).slice(0, 32),
             avatar: info.picture || existing.avatar,
+            lastLoginAt: now,
           }
         : {
             id: `usr_${crypto.randomBytes(8).toString('hex')}`,
@@ -212,9 +357,10 @@ export function createAuthRouter(): Router {
             email,
             avatar: info.picture,
             provider: 'google',
-            createdAt: Date.now(),
+            createdAt: now,
+            lastLoginAt: now,
           };
-      usersByEmail.set(email, user);
+      await saveUserToStore(user);
 
       return res.json({
         token: signSessionToken(user),
@@ -227,14 +373,14 @@ export function createAuthRouter(): Router {
   });
 
   // Validate existing session token
-  router.get('/me', (req: Request, res: Response) => {
+  router.get('/me', async (req: Request, res: Response) => {
     const authHeader = String(req.headers.authorization || '');
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const decoded = verifySessionToken(token);
     if (!decoded) {
       return res.status(401).json({ error: 'Session expired or invalid.' });
     }
-    const user = usersByEmail.get(decoded.email);
+    const user = await findUserByEmail(decoded.email);
     if (!user) {
       return res.json({
         user: {

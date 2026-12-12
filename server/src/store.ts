@@ -23,6 +23,10 @@ export class AppStore {
     }
   }
 
+  public getSupabaseClient(): SupabaseClient | null {
+    return this.supabase;
+  }
+
   // Session management
   public getOrCreateSession(socketId: string, guestId: string, username?: string, language?: any): UserSession {
     let session = this.sessions.get(socketId);

@@ -165,6 +165,23 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
       headers: { Authorization: 'Bearer invalid.token.sig' },
     });
     assert.equal(badMe.status, 401);
+
+    const statusRes = await fetch(`${BASE_URL}/api/auth/status`);
+    assert.equal(statusRes.status, 200);
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.persistence, 'memory');
+
+    const unauthUsers = await fetch(`${BASE_URL}/api/auth/users`);
+    assert.equal(unauthUsers.status, 403);
+
+    const adminUsers = await fetch(`${BASE_URL}/api/auth/users`, {
+      headers: { 'x-admin-key': ADMIN_KEY },
+    });
+    assert.equal(adminUsers.status, 200);
+    const usersJson = await adminUsers.json();
+    assert.equal(usersJson.count, 1);
+    assert.equal(usersJson.users[0].email, 'tester@mingleo.dev');
+    assert.equal(usersJson.users[0].passwordHash, undefined);
   });
 
   test('Socket.IO strict language matching, WebRTC relay authorization, chat moderation & skip', async () => {
