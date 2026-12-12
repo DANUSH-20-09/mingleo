@@ -4,7 +4,7 @@ import { MingleoLogo } from './MingleoLogo';
 import { useAuth } from '../context/AuthContext';
 
 export const AuthPage: React.FC = () => {
-  const { googleClientId, login, signup, loginWithGoogle, continueAsGuest } = useAuth();
+  const { googleClientId, login, signup, loginWithGoogle } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
@@ -265,17 +265,6 @@ export const AuthPage: React.FC = () => {
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
-
-        {/* Guest Continue Option */}
-        <div className="pt-2 border-t border-slate-800/80 text-center">
-          <button
-            type="button"
-            onClick={continueAsGuest}
-            className="text-xs text-slate-400 hover:text-cyan-300 font-semibold transition-colors"
-          >
-            Continue anonymously as Guest &rarr;
-          </button>
-        </div>
       </div>
     </div>
   );

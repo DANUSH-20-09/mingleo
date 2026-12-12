@@ -138,7 +138,6 @@ export class Matchmaker {
     for (const lang of this.languageQueues.keys()) {
       this.processQueueForLanguage(lang);
     }
-    this.processFlexibleMatches();
   }
 
   /**

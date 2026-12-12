@@ -12,18 +12,15 @@ export interface AuthUser {
 interface AuthContextType {
   user: AuthUser | null;
   token: string | null;
-  isGuest: boolean;
   isAuthenticated: boolean;
   googleClientId: string;
   signup: (name: string, email: string, password: string) => Promise<void>;
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: (credential: string) => Promise<void>;
-  continueAsGuest: () => void;
   logout: () => void;
 }
 
 const AUTH_STORAGE_KEY = 'mingleo_auth_session';
-const GUEST_DISMISSED_KEY = 'mingleo_auth_guest';
 
 const AuthContext = createContext<AuthContextType | null>(null);
 
@@ -50,10 +47,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return null;
   });
 
-  const [isGuest, setIsGuest] = useState<boolean>(() => {
-    return sessionStorage.getItem(GUEST_DISMISSED_KEY) === 'true';
-  });
-
   const [googleClientId, setGoogleClientId] = useState<string>(() => {
     return ((import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || '').trim();
   });
@@ -61,8 +54,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const saveSession = useCallback((nextToken: string, nextUser: AuthUser) => {
     setToken(nextToken);
     setUser(nextUser);
-    setIsGuest(false);
-    sessionStorage.removeItem(GUEST_DISMISSED_KEY);
     localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token: nextToken, user: nextUser }));
   }, []);
 
@@ -131,17 +122,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [saveSession]
   );
 
-  const continueAsGuest = useCallback(() => {
-    setIsGuest(true);
-    sessionStorage.setItem(GUEST_DISMISSED_KEY, 'true');
-  }, []);
-
   const logout = useCallback(() => {
     setToken(null);
     setUser(null);
-    setIsGuest(false);
     localStorage.removeItem(AUTH_STORAGE_KEY);
-    sessionStorage.removeItem(GUEST_DISMISSED_KEY);
   }, []);
 
   return (
@@ -149,13 +133,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         token,
-        isGuest,
-        isAuthenticated: !!user || isGuest,
+        isAuthenticated: !!user,
         googleClientId,
         signup,
         login,
         loginWithGoogle,
-        continueAsGuest,
         logout,
       }}
     >

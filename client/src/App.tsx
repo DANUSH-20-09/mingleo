@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { MingleoLiveRoom } from './components/MingleoLiveRoom';
-import { NearbyVoiceRoom } from './components/NearbyVoiceRoom';
 import { AuthPage } from './components/AuthPage';
 import { MingleoIntroSplash } from './components/MingleoIntroSplash';
 import { SettingsModal } from './components/SettingsModal';
@@ -56,9 +55,6 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     }
   }, [user, _username, _setUsername]);
 
-  const [roomMode, setRoomMode] = useState<'video' | 'nearby'>('video');
-
-  // Core WebRTC connection manager
   const {
     remoteStream,
     screenStream,
@@ -128,13 +124,13 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     };
   }, [matchData, settings.speechSafetyConsent, socket, selectedLanguage]);
 
-  // Auto-initialize media only once authenticated and in 1-on-1 video mode
+  // Auto-initialize media only once authenticated
   useEffect(() => {
-    if (!isAuthenticated || roomMode !== 'video') return;
+    if (!isAuthenticated) return;
     initializeMedia().catch((err) => {
       console.warn('Initial camera/mic setup waiting for user action:', err);
     });
-  }, [initializeMedia, isAuthenticated, roomMode]);
+  }, [initializeMedia, isAuthenticated]);
 
   const handleToggleCam = async () => {
     const videoTracks = localStream?.getVideoTracks() || [];
@@ -225,21 +221,6 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
       {/* 2. Authentication Page (Login / Sign Up / Google) or Active Room */}
       {!isAuthenticated ? (
         <AuthPage />
-      ) : roomMode === 'nearby' ? (
-        <NearbyVoiceRoom
-          socket={socket}
-          username={_username}
-          isSocketConnected={isSocketConnected}
-          onlineCount={onlineCount}
-          onSwitchToVideo={() => {
-            setRoomMode('video');
-            initializeMedia().catch(() => {});
-          }}
-          onOpenGuidelines={() => setIsGuidelinesOpen(true)}
-          onOpenAbout={() => setIsAboutOpen(true)}
-          authLabel={user ? user.name : 'Guest'}
-          onLogout={handleLogout}
-        />
       ) : (
         <MingleoLiveRoom
           localStream={localStream}
@@ -274,12 +255,7 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
           onlineCount={onlineCount}
           activeChattingCount={activeChattingCount}
           inQueueCount={inQueueCount}
-          onSwitchToNearby={() => {
-            endCall();
-            stopMedia();
-            setRoomMode('nearby');
-          }}
-          authLabel={user ? user.name : 'Guest'}
+          authLabel={user?.name}
           onLogout={handleLogout}
         />
       )}
