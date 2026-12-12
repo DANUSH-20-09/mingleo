@@ -28,21 +28,8 @@ export function resolveApiBaseUrl(): string {
 
 // WebRTC ICE Configuration (STUN & TURN relay servers for cross-device & mobile CGNAT traversal)
 export const DEFAULT_STUN_SERVERS: RTCIceServer[] = [
-  // 1. Google High-Speed Global STUN Servers
   { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun2.l.google.com:19302' },
-  { urls: 'stun:stun3.l.google.com:19302' },
-  { urls: 'stun:stun4.l.google.com:19302' },
-
-  // 2. Cloudflare Global Low-Latency Anycast STUN
   { urls: 'stun:stun.cloudflare.com:3478' },
-
-  // 3. Twilio Global Anycast STUN
-  { urls: 'stun:global.stun.twilio.com:3478' },
-
-  // 4. Sipgate STUN Server
-  { urls: 'stun:stun.sipgate.net:3478' },
 ];
 
 let dynamicIceServers: RTCIceServer[] = [];

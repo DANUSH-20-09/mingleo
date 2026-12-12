@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useRef } from 'react';
+import React, { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { SupportedLanguage, ChatMessage, ModerationWarning } from '../types';
 import { setDynamicIceServers } from '../config/constants';
@@ -96,23 +96,23 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     matchDataRef.current = matchData;
   }, [matchData]);
 
-  const setUsername = (name: string) => {
+  const setUsername = useCallback((name: string) => {
     usernameRef.current = name;
     setUsernameState(name);
     localStorage.setItem(USERNAME_KEY, name);
-  };
+  }, []);
 
-  const setSelectedLanguage = (lang: SupportedLanguage) => {
+  const setSelectedLanguage = useCallback((lang: SupportedLanguage) => {
     selectedLanguageRef.current = lang;
     setSelectedLanguageState(lang);
     localStorage.setItem(LANGUAGE_KEY, lang);
-  };
+  }, []);
 
   const [serverUrlState, setServerUrlState] = useState<string>(() => {
     return localStorage.getItem(SERVER_URL_KEY) || (import.meta as any).env?.VITE_SERVER_URL || '';
   });
 
-  const setServerUrl = (url: string) => {
+  const setServerUrl = useCallback((url: string) => {
     setServerUrlState(url);
     if (url.trim()) {
       localStorage.setItem(SERVER_URL_KEY, url.trim());
@@ -120,7 +120,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       localStorage.removeItem(SERVER_URL_KEY);
     }
     window.location.reload();
-  };
+  }, []);
 
   useEffect(() => {
     // Determine backend URL (custom configured URL, direct port 5001 in dev/local network, or origin in prod)
@@ -257,41 +257,39 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     // Fetch initial stats and ICE/TURN configuration silently from configured backend
     const apiBase = resolvedServerUrl === window.location.origin ? '' : resolvedServerUrl;
-    if (apiBase) {
-      fetch(`${apiBase}/api/ice-servers`)
-        .then(res => res.json())
-        .then(data => {
-          if (Array.isArray(data?.iceServers)) {
-            setDynamicIceServers(data.iceServers);
-          }
-        })
-        .catch(() => {});
+    fetch(`${apiBase}/api/ice-servers`)
+      .then(res => res.json())
+      .then(data => {
+        if (Array.isArray(data?.iceServers)) {
+          setDynamicIceServers(data.iceServers);
+        }
+      })
+      .catch(() => {});
 
-      fetch(`${apiBase}/api/stats`)
-        .then(res => res.json())
-        .then(data => {
-          if (data.stats) {
-            setOnlineStats(data.stats);
-            if (typeof data.stats.totalOnline === 'number') {
-              setOnlineCount(Math.max(1, data.stats.totalOnline));
-            }
-            if (typeof data.stats.activeChatting === 'number') {
-              setActiveChattingCount(data.stats.activeChatting);
-            }
-            if (typeof data.stats.inQueue === 'number') {
-              setInQueueCount(data.stats.inQueue);
-            }
+    fetch(`${apiBase}/api/stats`)
+      .then(res => res.json())
+      .then(data => {
+        if (data.stats) {
+          setOnlineStats(data.stats);
+          if (typeof data.stats.totalOnline === 'number') {
+            setOnlineCount(Math.max(1, data.stats.totalOnline));
           }
-        })
-        .catch(() => {});
-    }
+          if (typeof data.stats.activeChatting === 'number') {
+            setActiveChattingCount(data.stats.activeChatting);
+          }
+          if (typeof data.stats.inQueue === 'number') {
+            setInQueueCount(data.stats.inQueue);
+          }
+        }
+      })
+      .catch(() => {});
 
     return () => {
       socketInstance.disconnect();
     };
   }, [guestId, serverUrlState]);
 
-  const startSearch = () => {
+  const startSearch = useCallback(() => {
     setMatchData(null);
     setMessages([]);
     setIsSearching(true);
@@ -302,22 +300,22 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       socketRef.current.emit('join_queue', {
         guestId,
-        username,
-        language: selectedLanguage,
+        username: usernameRef.current,
+        language: selectedLanguageRef.current,
       });
     }
-  };
+  }, [guestId]);
 
-  const cancelSearch = () => {
+  const cancelSearch = useCallback(() => {
     setIsSearching(false);
     if (socketRef.current && socketRef.current.connected) {
       socketRef.current.emit('leave_queue');
     }
-  };
+  }, []);
 
-  const nextMatch = (requeue: boolean = true) => {
+  const nextMatch = useCallback((requeue: boolean = true) => {
     SoundEffects.playSkipSound();
-    const roomId = matchDataRef.current?.roomId || matchData?.roomId;
+    const roomId = matchDataRef.current?.roomId;
     matchDataRef.current = null;
     setMatchData(null);
     setMessages([]);
@@ -336,11 +334,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     } else if (requeue) {
       startSearch();
     }
-  };
+  }, [guestId, startSearch]);
 
-  const endCall = () => {
+  const endCall = useCallback(() => {
     SoundEffects.playSkipSound();
-    const roomId = matchDataRef.current?.roomId || matchData?.roomId;
+    const roomId = matchDataRef.current?.roomId;
     matchDataRef.current = null;
     setMatchData(null);
     setIsSearching(false);
@@ -348,80 +346,110 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       socketRef.current.emit('end_call', { roomId });
       socketRef.current.emit('leave_queue');
     }
-  };
+  }, []);
 
-  const sendMessage = (text: string) => {
+  const sendMessage = useCallback((text: string) => {
     if (!text.trim()) return;
 
-    if (!socketRef.current || !matchData) return;
+    const currentMatch = matchDataRef.current;
+    if (!socketRef.current || !currentMatch) return;
     socketRef.current.emit('chat_message', {
-      roomId: matchData.roomId,
+      roomId: currentMatch.roomId,
       text: text.trim()
     });
-  };
+  }, []);
 
-  const sendReaction = (emoji: string) => {
+  const sendReaction = useCallback((emoji: string) => {
     setLastReaction({ emoji, id: `${Date.now()}_self` });
     SoundEffects.playReactionSound();
-    if (socketRef.current && matchData) {
+    const currentMatch = matchDataRef.current;
+    if (socketRef.current && currentMatch) {
       socketRef.current.emit('send_reaction', {
-        roomId: matchData.roomId,
+        roomId: currentMatch.roomId,
         emoji
       });
     }
-  };
+  }, []);
 
-  const reportCurrentPartner = (category: string, details?: string) => {
-    if (!socketRef.current || !matchData) return;
+  const reportCurrentPartner = useCallback((category: string, details?: string) => {
+    const currentMatch = matchDataRef.current;
+    if (!socketRef.current || !currentMatch) return;
     socketRef.current.emit('report_user', {
-      reportedSocketId: matchData.peerSocketId,
+      reportedSocketId: currentMatch.peerSocketId,
       category,
       details,
-      language: selectedLanguage
+      language: selectedLanguageRef.current
     });
-    blockUser(matchData.peerSocketId);
+    blockUser(currentMatch.peerSocketId);
     nextMatch(true);
-  };
+  }, [blockUser, nextMatch]);
 
-  const blockCurrentPartner = () => {
-    if (!socketRef.current || !matchData) return;
-    blockUser(matchData.peerSocketId);
+  const blockCurrentPartner = useCallback(() => {
+    const currentMatch = matchDataRef.current;
+    if (!socketRef.current || !currentMatch) return;
+    blockUser(currentMatch.peerSocketId);
     socketRef.current.emit('block_user', {
-      blockedSocketId: matchData.peerSocketId
+      blockedSocketId: currentMatch.peerSocketId
     });
     nextMatch(true);
-  };
+  }, [blockUser, nextMatch]);
+
+  const contextValue = useMemo<SocketContextType>(() => ({
+    socket,
+    isConnected,
+    guestId,
+    username,
+    setUsername,
+    selectedLanguage,
+    setSelectedLanguage,
+    isSearching,
+    matchData,
+    messages,
+    lastReaction,
+    startSearch,
+    cancelSearch,
+    nextMatch,
+    endCall,
+    sendMessage,
+    sendReaction,
+    reportCurrentPartner,
+    blockCurrentPartner,
+    onlineStats,
+    onlineCount,
+    activeChattingCount,
+    inQueueCount,
+    serverUrl: serverUrlState,
+    setServerUrl
+  }), [
+    socket,
+    isConnected,
+    guestId,
+    username,
+    selectedLanguage,
+    isSearching,
+    matchData,
+    messages,
+    lastReaction,
+    startSearch,
+    cancelSearch,
+    nextMatch,
+    endCall,
+    sendMessage,
+    sendReaction,
+    reportCurrentPartner,
+    blockCurrentPartner,
+    onlineStats,
+    onlineCount,
+    activeChattingCount,
+    inQueueCount,
+    serverUrlState,
+    setUsername,
+    setSelectedLanguage,
+    setServerUrl
+  ]);
 
   return (
-    <SocketContext.Provider
-      value={{
-        socket,
-        isConnected,
-        guestId,
-        username,
-        setUsername,
-        selectedLanguage,
-        setSelectedLanguage,
-        isSearching,
-        matchData,
-        messages,
-        lastReaction,
-        startSearch,
-        cancelSearch,
-        nextMatch,
-        endCall,
-        sendMessage,
-        sendReaction,
-        reportCurrentPartner,
-        blockCurrentPartner,
-        onlineStats,
-        onlineCount,
-        activeChattingCount,
-        inQueueCount,
-        serverUrl: serverUrlState,
-        setServerUrl
-      }}
-    >
+    <SocketContext.Provider value={contextValue}>
       {children}
     </SocketContext.Provider>
   );

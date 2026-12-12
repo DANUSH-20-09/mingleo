@@ -13,9 +13,82 @@ interface UseWebRTCProps {
     isInitiator: boolean;
     language: string;
   } | null;
+  enableDiagnostics?: boolean;
 }
 
-export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
+const DEFAULT_VIDEO_MAX_BITRATE = 750_000;
+const SCREEN_SHARE_MAX_BITRATE = 1_200_000;
+const AUDIO_MAX_BITRATE = 48_000;
+
+async function applySenderParameters(
+  pc: RTCPeerConnection | null,
+  isScreenShare: boolean = false
+): Promise<void> {
+  if (!pc || pc.signalingState === 'closed') return;
+
+  for (const sender of pc.getSenders()) {
+    const track = sender.track;
+    if (!track || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+      continue;
+    }
+
+    if (track.kind === 'video') {
+      try {
+        if ('contentHint' in track) {
+          (track as any).contentHint = isScreenShare ? 'detail' : 'motion';
+        }
+      } catch {
+        // Ignore browsers without mutable contentHint
+      }
+
+      const targetBitrate = isScreenShare ? SCREEN_SHARE_MAX_BITRATE : DEFAULT_VIDEO_MAX_BITRATE;
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        (params as any).degradationPreference = isScreenShare ? 'maintain-resolution' : 'maintain-framerate';
+        params.encodings[0].maxBitrate = targetBitrate;
+        params.encodings[0].maxFramerate = isScreenShare ? 20 : 25;
+        await sender.setParameters(params);
+      } catch {
+        try {
+          const fallbackParams = sender.getParameters();
+          if (!fallbackParams.encodings || fallbackParams.encodings.length === 0) {
+            fallbackParams.encodings = [{}];
+          }
+          fallbackParams.encodings[0].maxBitrate = targetBitrate;
+          await sender.setParameters(fallbackParams);
+        } catch (err) {
+          console.warn('[WebRTC] Could not apply video sender parameters:', err);
+        }
+      }
+    } else if (track.kind === 'audio') {
+      try {
+        const params = sender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) {
+          params.encodings = [{}];
+        }
+        params.encodings[0].maxBitrate = AUDIO_MAX_BITRATE;
+        (params.encodings[0] as any).networkPriority = 'high';
+        await sender.setParameters(params);
+      } catch {
+        try {
+          const fallbackParams = sender.getParameters();
+          if (!fallbackParams.encodings || fallbackParams.encodings.length === 0) {
+            fallbackParams.encodings = [{}];
+          }
+          fallbackParams.encodings[0].maxBitrate = AUDIO_MAX_BITRATE;
+          await sender.setParameters(fallbackParams);
+        } catch (err) {
+          console.warn('[WebRTC] Could not apply audio sender parameters:', err);
+        }
+      }
+    }
+  }
+}
+
+export function useWebRTC({ socket, localStream, matchData, enableDiagnostics = true }: UseWebRTCProps) {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<WebRTCConnectionStatus>('idle');
   const [isAudioMuted, setIsAudioMuted] = useState<boolean>(false);
@@ -49,6 +122,9 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
   const iceWatchdogTimerRef = useRef<any>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
   const statsIntervalRef = useRef<any>(null);
+  const isAudioMutedRef = useRef<boolean>(false);
+  const isVideoDisabledRef = useRef<boolean>(false);
+  const isScreenSharingRef = useRef<boolean>(false);
   const prevStatsRef = useRef<{ timestamp: number; audioBytes: number; videoBytes: number }>({
     timestamp: 0,
     audioBytes: 0,
@@ -62,77 +138,75 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
   const isScreenShareSupported = typeof navigator !== 'undefined' &&
     !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
 
-  // Toggle Audio (Mute / Unmute)
+  // Toggle Audio (Mute / Unmute) cleanly without mutating inside React state updaters
   const toggleAudio = useCallback((forceState?: boolean) => {
-    setIsAudioMuted(prevMuted => {
-      const nextMuted = (typeof forceState === 'boolean') ? forceState : !prevMuted;
-      const nextEnabled = !nextMuted;
+    const nextMuted = typeof forceState === 'boolean' ? forceState : !isAudioMutedRef.current;
+    const nextEnabled = !nextMuted;
+    isAudioMutedRef.current = nextMuted;
+    setIsAudioMuted(nextMuted);
 
-      if (localStream) {
-        localStream.getAudioTracks().forEach(track => {
-          track.enabled = nextEnabled;
+    const activeLocal = localStreamRef.current;
+    if (activeLocal) {
+      activeLocal.getAudioTracks().forEach(track => {
+        track.enabled = nextEnabled;
+      });
+    }
+
+    // Synchronize with active peer connection audio sender
+    if (peerConnectionRef.current) {
+      try {
+        peerConnectionRef.current.getSenders().forEach(sender => {
+          if (sender.track && sender.track.kind === 'audio') {
+            sender.track.enabled = nextEnabled;
+          }
         });
+      } catch (e) {
+        console.warn('[WebRTC] Error updating sender track enabled state:', e);
       }
+    }
 
-      // Synchronize with active peer connection audio sender
-      if (peerConnectionRef.current) {
-        try {
-          peerConnectionRef.current.getSenders().forEach(sender => {
-            if (sender.track && sender.track.kind === 'audio') {
-              sender.track.enabled = nextEnabled;
-            }
-          });
-        } catch (e) {
-          console.warn('[WebRTC] Error updating sender track enabled state:', e);
-        }
-      }
+    if (socket && matchData) {
+      socket.emit('media_state_change', {
+        roomId: matchData.roomId,
+        isAudioMuted: nextMuted,
+      });
+    }
+  }, [socket, matchData]);
 
-      if (socket && matchData) {
-        socket.emit('media_state_change', {
-          roomId: matchData.roomId,
-          isAudioMuted: nextMuted,
-        });
-      }
-
-      return nextMuted;
-    });
-  }, [localStream, socket, matchData]);
-
-  // Toggle Video (Camera On / Off)
+  // Toggle Video (Camera On / Off) cleanly without tearing down or resetting PeerConnection
   const toggleVideo = useCallback((forceState?: boolean) => {
-    setIsVideoDisabled(prevDisabled => {
-      const nextDisabled = (typeof forceState === 'boolean') ? forceState : !prevDisabled;
-      const nextEnabled = !nextDisabled;
+    const nextDisabled = typeof forceState === 'boolean' ? forceState : !isVideoDisabledRef.current;
+    const nextEnabled = !nextDisabled;
+    isVideoDisabledRef.current = nextDisabled;
+    setIsVideoDisabled(nextDisabled);
 
-      if (localStream) {
-        localStream.getVideoTracks().forEach(track => {
-          track.enabled = nextEnabled;
+    const activeLocal = localStreamRef.current;
+    if (activeLocal) {
+      activeLocal.getVideoTracks().forEach(track => {
+        track.enabled = nextEnabled;
+      });
+    }
+
+    // Synchronize with active peer connection video sender
+    if (peerConnectionRef.current) {
+      try {
+        peerConnectionRef.current.getSenders().forEach(sender => {
+          if (sender.track && sender.track.kind === 'video') {
+            sender.track.enabled = nextEnabled;
+          }
         });
+      } catch (e) {
+        console.warn('[WebRTC] Error updating sender track enabled state:', e);
       }
+    }
 
-      // Synchronize with active peer connection video sender
-      if (peerConnectionRef.current) {
-        try {
-          peerConnectionRef.current.getSenders().forEach(sender => {
-            if (sender.track && sender.track.kind === 'video') {
-              sender.track.enabled = nextEnabled;
-            }
-          });
-        } catch (e) {
-          console.warn('[WebRTC] Error updating sender track enabled state:', e);
-        }
-      }
-
-      if (socket && matchData) {
-        socket.emit('media_state_change', {
-          roomId: matchData.roomId,
-          isVideoDisabled: nextDisabled,
-        });
-      }
-
-      return nextDisabled;
-    });
-  }, [localStream, socket, matchData]);
+    if (socket && matchData) {
+      socket.emit('media_state_change', {
+        roomId: matchData.roomId,
+        isVideoDisabled: nextDisabled,
+      });
+    }
+  }, [socket, matchData]);
 
   // Stop Screen Sharing
   const stopScreenShare = useCallback(async () => {
@@ -140,17 +214,21 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
       screenStreamRef.current.getTracks().forEach(track => track.stop());
       screenStreamRef.current = null;
     }
+    isScreenSharingRef.current = false;
     setScreenStream(null);
     setIsScreenSharing(false);
 
     // Revert WebRTC sender track back to camera video track
-    if (peerConnectionRef.current && localStream) {
-      const cameraVideoTrack = localStream.getVideoTracks()[0];
+    const activeLocal = localStreamRef.current;
+    if (peerConnectionRef.current && activeLocal) {
+      const cameraVideoTrack = activeLocal.getVideoTracks()[0];
       const senders = peerConnectionRef.current.getSenders();
       const videoSender = senders.find(s => s.track && s.track.kind === 'video');
       if (videoSender && cameraVideoTrack) {
         try {
+          cameraVideoTrack.enabled = !isVideoDisabledRef.current;
           await videoSender.replaceTrack(cameraVideoTrack);
+          await applySenderParameters(peerConnectionRef.current, false);
           console.log('[WebRTC] Reverted video track to camera.');
         } catch (err) {
           console.warn('[WebRTC] Error replacing track back to camera:', err);
@@ -164,7 +242,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         isSharing: false
       });
     }
-  }, [localStream, socket, matchData]);
+  }, [socket, matchData]);
 
   // Start Screen Sharing
   const startScreenShare = useCallback(async (): Promise<boolean> => {
@@ -185,6 +263,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
       if (!screenVideoTrack) return false;
 
       screenStreamRef.current = displayStream;
+      isScreenSharingRef.current = true;
       setScreenStream(displayStream);
       setIsScreenSharing(true);
 
@@ -194,10 +273,12 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         const videoSender = senders.find(s => s.track && s.track.kind === 'video');
         if (videoSender) {
           await videoSender.replaceTrack(screenVideoTrack);
+          await applySenderParameters(peerConnectionRef.current, true);
           console.log('[WebRTC] Replaced video track with screen capture.');
         } else {
           // If no video sender yet, add track
           peerConnectionRef.current.addTrack(screenVideoTrack, displayStream);
+          await applySenderParameters(peerConnectionRef.current, true);
         }
       }
 
@@ -234,6 +315,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
       screenStreamRef.current.getTracks().forEach(t => t.stop());
       screenStreamRef.current = null;
     }
+    isScreenSharingRef.current = false;
     setScreenStream(null);
     setIsScreenSharing(false);
     setIsRemoteScreenSharing(false);
@@ -248,6 +330,8 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
       peerConnectionRef.current.ontrack = null;
       peerConnectionRef.current.onconnectionstatechange = null;
       peerConnectionRef.current.oniceconnectionstatechange = null;
+      peerConnectionRef.current.onsignalingstatechange = null;
+      peerConnectionRef.current.onicegatheringstatechange = null;
       (peerConnectionRef.current as any).onicecandidateerror = null;
       peerConnectionRef.current.close();
       peerConnectionRef.current = null;
@@ -259,23 +343,25 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
     setIsRemoteAudioMuted(false);
     setIsRemoteVideoDisabled(false);
     setConnectionStatus('idle');
-    setDiagnostics({
-      rttMs: null,
-      packetLossPercent: null,
-      audioBitrateKbps: null,
-      videoBitrateKbps: null,
-      videoResolution: null,
-      fps: null,
-      connectionQuality: 'checking',
-      localAudioTrackLive: false,
-      localVideoTrackLive: false,
-      remoteAudioTrackLive: false,
-      remoteVideoTrackLive: false,
-      iceConnectionState: null,
-      iceGatheringState: null,
-      signalingState: null,
-    });
-  }, []);
+    if (enableDiagnostics) {
+      setDiagnostics({
+        rttMs: null,
+        packetLossPercent: null,
+        audioBitrateKbps: null,
+        videoBitrateKbps: null,
+        videoResolution: null,
+        fps: null,
+        connectionQuality: 'checking',
+        localAudioTrackLive: false,
+        localVideoTrackLive: false,
+        remoteAudioTrackLive: false,
+        remoteVideoTrackLive: false,
+        iceConnectionState: null,
+        iceGatheringState: null,
+        signalingState: null,
+      });
+    }
+  }, [enableDiagnostics]);
 
   // Initialize WebRTC session on Match
   useEffect(() => {
@@ -298,8 +384,13 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
     if (activeLocalStream) {
       activeLocalStream.getTracks().forEach(track => {
         try {
-          if (track.kind === 'audio') track.enabled = !isAudioMuted;
-          if (track.kind === 'video') track.enabled = !isVideoDisabled;
+          if (track.kind === 'audio') track.enabled = !isAudioMutedRef.current;
+          if (track.kind === 'video') {
+            track.enabled = !isVideoDisabledRef.current;
+            if ('contentHint' in track) {
+              (track as any).contentHint = 'motion';
+            }
+          }
           pc.addTrack(track, activeLocalStream);
           console.log(`[WebRTC] Attached local ${track.kind} track (${track.id})`);
         } catch (e) {
@@ -330,6 +421,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
 
     const activeSenders = pc.getSenders();
     console.log(`[WebRTC] Senders verified: Audio=${activeSenders.some(s => s.track?.kind === 'audio')}, Video=${activeSenders.some(s => s.track?.kind === 'video')}`);
+    void applySenderParameters(pc, isScreenSharingRef.current);
 
     // 3. Handle remote track reception cleanly into a single stable MediaStream
     pc.ontrack = (event) => {
@@ -416,9 +508,12 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
     // 5. Monitor connection states
     pc.onconnectionstatechange = () => {
       console.log('[WebRTC] PEER connection state:', pc.connectionState);
-      setDiagnostics(prev => ({ ...prev, peerConnectionState: pc.connectionState }));
+      if (enableDiagnostics) {
+        setDiagnostics(prev => ({ ...prev, peerConnectionState: pc.connectionState }));
+      }
       if (pc.connectionState === 'connected') {
         setConnectionStatus('connected');
+        void applySenderParameters(pc, isScreenSharingRef.current);
         if (iceWatchdogTimerRef.current) {
           clearTimeout(iceWatchdogTimerRef.current);
           iceWatchdogTimerRef.current = null;
@@ -435,7 +530,9 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
 
     pc.oniceconnectionstatechange = () => {
       console.log('[WebRTC] ICE connection state:', pc.iceConnectionState);
-      setDiagnostics(prev => ({ ...prev, iceConnectionState: pc.iceConnectionState }));
+      if (enableDiagnostics) {
+        setDiagnostics(prev => ({ ...prev, iceConnectionState: pc.iceConnectionState }));
+      }
       if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
         setConnectionStatus('connected');
         if (iceWatchdogTimerRef.current) {
@@ -452,12 +549,16 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
 
     pc.onsignalingstatechange = () => {
       console.log('[WebRTC] SIGNALING state:', pc.signalingState);
-      setDiagnostics(prev => ({ ...prev, signalingState: pc.signalingState }));
+      if (enableDiagnostics) {
+        setDiagnostics(prev => ({ ...prev, signalingState: pc.signalingState }));
+      }
     };
 
     pc.onicegatheringstatechange = () => {
       console.log('[WebRTC] ICE gathering state:', pc.iceGatheringState);
-      setDiagnostics(prev => ({ ...prev, iceGatheringState: pc.iceGatheringState }));
+      if (enableDiagnostics) {
+        setDiagnostics(prev => ({ ...prev, iceGatheringState: pc.iceGatheringState }));
+      }
     };
 
     // Watchdog timer: If ICE hasn't connected in 6 seconds, trigger fast ICE restart!
@@ -476,6 +577,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
           if (pc.signalingState === 'closed') return;
           console.log(`[WebRTC] Created SDP Offer (m=audio:${offer.sdp?.includes('m=audio')}, m=video:${offer.sdp?.includes('m=video')})`);
           await pc.setLocalDescription(offer);
+          void applySenderParameters(pc, isScreenSharingRef.current);
           socket.emit('signal_offer', {
             roomId: matchData.roomId,
             to: matchData.peerSocketId,
@@ -514,6 +616,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         const answer = await activePc.createAnswer();
         console.log(`[WebRTC] Created SDP Answer (m=audio:${answer.sdp?.includes('m=audio')}, m=video:${answer.sdp?.includes('m=video')})`);
         await activePc.setLocalDescription(answer);
+        void applySenderParameters(activePc, isScreenSharingRef.current);
 
         socket.emit('signal_answer', {
           roomId: matchData.roomId,
@@ -625,27 +728,40 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
       socket.off('remote_media_state_change', handleRemoteMediaStateChange);
       cleanupConnection();
     };
-  }, [matchData, socket, cleanupConnection]);
+  }, [matchData, socket, cleanupConnection, enableDiagnostics]);
 
-  // Synchronize local tracks to peer connection if localStream changes during an active call
+  // Synchronize local tracks to peer connection ONLY when localStream object actually changes during an active call
   useEffect(() => {
     const pc = peerConnectionRef.current;
     if (!pc || !localStream || !matchData) return;
 
     const senders = pc.getSenders();
     let needsRenegotiation = false;
+    let updatedSender = false;
 
     localStream.getTracks().forEach(track => {
       if (track.kind === 'audio') {
-        track.enabled = !isAudioMuted;
+        track.enabled = !isAudioMutedRef.current;
       }
       if (track.kind === 'video') {
-        track.enabled = !isVideoDisabled;
+        track.enabled = !isVideoDisabledRef.current;
+        if ('contentHint' in track) {
+          try {
+            (track as any).contentHint = 'motion';
+          } catch {
+            // ignore
+          }
+        }
+        // Preserve active screen share track instead of overwriting it with camera track
+        if (isScreenSharingRef.current) {
+          return;
+        }
       }
       const sender = senders.find(s => s.track && s.track.kind === track.kind);
       if (sender) {
         if (sender.track?.id !== track.id) {
           console.log(`[WebRTC] Updating ${track.kind} track on sender to ${track.id}`);
+          updatedSender = true;
           sender.replaceTrack(track).catch(err => {
             console.warn(`[WebRTC] Error replacing ${track.kind} track:`, err);
           });
@@ -656,6 +772,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         );
         if (matchingTransceiver) {
           console.log(`[WebRTC] Assigning ${track.kind} track to matching ${track.kind} transceiver`);
+          updatedSender = true;
           matchingTransceiver.sender.replaceTrack(track).catch((err) => {
             console.warn(`[WebRTC] Error assigning ${track.kind} track:`, err);
           });
@@ -664,6 +781,7 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         } else {
           try {
             console.log(`[WebRTC] Adding new ${track.kind} track to peer connection`);
+            updatedSender = true;
             pc.addTrack(track, localStream);
             needsRenegotiation = true;
           } catch (err) {
@@ -672,6 +790,10 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         }
       }
     });
+
+    if (updatedSender) {
+      void applySenderParameters(pc, isScreenSharingRef.current);
+    }
 
     if (needsRenegotiation && socket && pc.signalingState === 'stable') {
       pc.createOffer().then(async (offer) => {
@@ -687,11 +809,11 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
         console.warn('[WebRTC] Dynamic track renegotiation error:', err);
       });
     }
-  }, [localStream, matchData, isAudioMuted, isVideoDisabled, socket]);
+  }, [localStream, matchData, socket]);
 
   // Real-time WebRTC Performance & Voice Communication Statistics (getStats)
   useEffect(() => {
-    if (connectionStatus !== 'connected') {
+    if (!enableDiagnostics || connectionStatus !== 'connected') {
       if (statsIntervalRef.current) {
         clearInterval(statsIntervalRef.current);
         statsIntervalRef.current = null;
@@ -758,10 +880,10 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
           else quality = 'poor';
         }
 
-        const localAudioLive = !!localStream?.getAudioTracks().some(t => t.readyState === 'live' && t.enabled);
-        const localVideoLive = !!localStream?.getVideoTracks().some(t => t.readyState === 'live' && t.enabled);
-        const remoteAudioLive = !!remoteStream?.getAudioTracks().some(t => t.readyState === 'live');
-        const remoteVideoLive = !!remoteStream?.getVideoTracks().some(t => t.readyState === 'live');
+        const localAudioLive = !!localStreamRef.current?.getAudioTracks().some(t => t.readyState === 'live' && t.enabled);
+        const localVideoLive = !!localStreamRef.current?.getVideoTracks().some(t => t.readyState === 'live' && t.enabled);
+        const remoteAudioLive = !!remoteMediaStreamRef.current?.getAudioTracks().some(t => t.readyState === 'live');
+        const remoteVideoLive = !!remoteMediaStreamRef.current?.getVideoTracks().some(t => t.readyState === 'live');
 
         setDiagnostics({
           rttMs: rtt,
@@ -785,14 +907,14 @@ export function useWebRTC({ socket, localStream, matchData }: UseWebRTCProps) {
     };
 
     collectStats();
-    statsIntervalRef.current = setInterval(collectStats, 2000);
+    statsIntervalRef.current = setInterval(collectStats, 4000);
     return () => {
       if (statsIntervalRef.current) {
         clearInterval(statsIntervalRef.current);
         statsIntervalRef.current = null;
       }
     };
-  }, [connectionStatus, matchData, localStream, remoteStream]);
+  }, [enableDiagnostics, connectionStatus, matchData]);
 
   return {
     remoteStream,

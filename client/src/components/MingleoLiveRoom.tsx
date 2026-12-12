@@ -158,28 +158,31 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
     onEndCall();
   };
 
-  // Global Keyboard shortcuts: Esc for Skip to next stranger, M for mute, V for cam
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleSkipButtonClick();
-      } else if (e.key === 'm' || e.key === 'M') {
-        onToggleMic();
-      } else if (e.key === 'v' || e.key === 'V') {
-        onToggleCam();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  });
-
   // Handle click on the Skip button (Esc)
   const handleSkipButtonClick = () => {
     setHasDisconnected(false);
     onNext();
   };
+
+  // Global Keyboard shortcuts: Esc for Skip to next stranger, M for mute, V for cam
+  const shortcutHandlersRef = useRef({ handleSkipButtonClick, onToggleMic, onToggleCam });
+  shortcutHandlersRef.current = { handleSkipButtonClick, onToggleMic, onToggleCam };
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        shortcutHandlersRef.current.handleSkipButtonClick();
+      } else if (e.key === 'm' || e.key === 'M') {
+        shortcutHandlersRef.current.onToggleMic();
+      } else if (e.key === 'v' || e.key === 'V') {
+        shortcutHandlersRef.current.onToggleCam();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Close language dropdown on outside click
   useEffect(() => {

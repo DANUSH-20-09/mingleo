@@ -73,6 +73,7 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     socket,
     localStream,
     matchData,
+    enableDiagnostics: false,
   });
 
   // Entry intro animation state

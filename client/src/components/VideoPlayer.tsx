@@ -29,6 +29,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioOnlyStreamRef = useRef<MediaStream | null>(null);
   const [isAudioRestricted, setIsAudioRestricted] = useState<boolean>(false);
   const [hasActiveVideoTrack, setHasActiveVideoTrack] = useState<boolean>(() => {
     return !!stream && stream.getVideoTracks().some(t => t.readyState !== 'ended');
@@ -37,7 +38,12 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
 
   // Local audio is always muted to prevent feedback loop. Remote audio plays unmuted.
   const shouldMuteAudio = isLocal || isMuted || isRemoteMuted || muteVideoElement;
+  const shouldMuteAudioRef = useRef<boolean>(shouldMuteAudio);
+  const isAudioRestrictedRef = useRef<boolean>(isAudioRestricted);
+  shouldMuteAudioRef.current = shouldMuteAudio;
+  isAudioRestrictedRef.current = isAudioRestricted;
 
+  // Effect 1: Attach stream (and audio-only MediaStream on <audio> to avoid duplicate video decoding)
   useEffect(() => {
     const videoEl = videoRef.current;
     const audioEl = audioRef.current;
@@ -46,10 +52,39 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
     if (!stream) {
       videoEl.srcObject = null;
       if (audioEl) audioEl.srcObject = null;
+      audioOnlyStreamRef.current = null;
       setHasActiveVideoTrack(false);
       setHasDecodedFrame(isLocal);
       return;
     }
+
+    const syncAudioOnlyStream = (): boolean => {
+      if (isLocal || !audioEl) return false;
+      const audioTracks = stream.getAudioTracks().filter(t => t.readyState !== 'ended');
+      if (!audioOnlyStreamRef.current) {
+        audioOnlyStreamRef.current = new MediaStream(audioTracks);
+      } else {
+        const targetIds = new Set(audioTracks.map(t => t.id));
+        audioOnlyStreamRef.current.getAudioTracks().forEach(existing => {
+          if (!targetIds.has(existing.id)) {
+            audioOnlyStreamRef.current?.removeTrack(existing);
+          }
+        });
+        const currentIds = new Set(audioOnlyStreamRef.current.getAudioTracks().map(t => t.id));
+        audioTracks.forEach(track => {
+          if (!currentIds.has(track.id)) {
+            audioOnlyStreamRef.current?.addTrack(track);
+          }
+        });
+      }
+      if (audioEl.srcObject !== audioOnlyStreamRef.current) {
+        audioEl.srcObject = audioOnlyStreamRef.current;
+      }
+      audioEl.autoplay = true;
+      audioEl.volume = 1.0;
+      audioEl.muted = shouldMuteAudioRef.current || isAudioRestrictedRef.current;
+      return audioTracks.length > 0;
+    };
 
     const checkVideo = () => {
       const vTracks = stream.getVideoTracks();
@@ -62,39 +97,35 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
 
     checkVideo();
 
-    // Attach stream to video element if changed
+    // Attach stream to video element only when changed
     if (videoEl.srcObject !== stream) {
       videoEl.srcObject = stream;
+      setHasDecodedFrame(isLocal || (videoEl.videoWidth > 0 && videoEl.readyState >= 2));
     }
     videoEl.autoplay = true;
     videoEl.playsInline = true;
     videoEl.muted = true;
 
-    // Attach stream to dedicated remote audio element if remote
-    if (!isLocal && audioEl) {
-      if (audioEl.srcObject !== stream) {
-        audioEl.srcObject = stream;
-      }
-      audioEl.autoplay = true;
-      audioEl.muted = shouldMuteAudio || isAudioRestricted;
-      audioEl.volume = 1.0;
-    }
-
     const startPlayback = async () => {
+      const hasAudio = syncAudioOnlyStream();
       try {
-        await videoEl.play();
+        if (videoEl.paused) {
+          await videoEl.play();
+        }
         if (isLocal || (videoEl.videoWidth > 0 && videoEl.readyState >= 2)) {
           setHasDecodedFrame(true);
         }
-        if (!isLocal && audioEl) {
-          audioEl.muted = shouldMuteAudio || isAudioRestricted;
-          await audioEl.play().catch((err: any) => {
-            if (err?.name === 'NotAllowedError') {
-              setIsAudioRestricted(true);
-            }
-          });
+        if (!isLocal && audioEl && hasAudio) {
+          audioEl.muted = shouldMuteAudioRef.current || isAudioRestrictedRef.current;
+          if (audioEl.paused) {
+            await audioEl.play().catch((err: any) => {
+              if (err?.name === 'NotAllowedError') {
+                setIsAudioRestricted(true);
+              }
+            });
+          }
         }
-        if (!shouldMuteAudio && isAudioRestricted && audioEl && !audioEl.paused) {
+        if (!shouldMuteAudioRef.current && isAudioRestrictedRef.current && audioEl && !audioEl.paused) {
           setIsAudioRestricted(false);
         }
       } catch (err: any) {
@@ -119,7 +150,23 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
       stream.removeEventListener('removetrack', handleTrackChange);
       stream.removeEventListener('tracksupdated', handleTrackChange);
     };
-  }, [stream, shouldMuteAudio, isAudioRestricted, isLocal]);
+  }, [stream, isLocal]);
+
+  // Effect 2: Sync mute / unmute state without disturbing active video playback or stream listeners
+  useEffect(() => {
+    const audioEl = audioRef.current;
+    if (isLocal || !audioEl) return;
+
+    const nextMuted = shouldMuteAudio || isAudioRestricted;
+    audioEl.muted = nextMuted;
+    if (!nextMuted && audioEl.srcObject && audioEl.paused) {
+      audioEl.play().catch((err: any) => {
+        if (err?.name === 'NotAllowedError') {
+          setIsAudioRestricted(true);
+        }
+      });
+    }
+  }, [shouldMuteAudio, isAudioRestricted, isLocal]);
 
   const handleUnmute = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();

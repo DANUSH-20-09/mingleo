@@ -5,11 +5,18 @@ import { store } from './store';
 import { analyzeTextContent } from './moderation';
 import { SupportedLanguage } from './types';
 
-export function broadcastUserCounts(io: Server, matchmaker?: Matchmaker) {
+let lastCountSignature = '';
+
+export function broadcastUserCounts(io: Server, matchmaker?: Matchmaker, force: boolean = false) {
   const stats = store.getStats();
   const totalOnline = io.sockets.sockets.size;
   const activeChatting = stats.activeRoomsCount * 2;
   const inQueue = matchmaker ? matchmaker.getTotalQueueCount() : 0;
+  const signature = `${totalOnline}|${activeChatting}|${stats.activeRoomsCount}|${inQueue}`;
+  if (!force && signature === lastCountSignature) {
+    return;
+  }
+  lastCountSignature = signature;
   io.emit('user_count_update', {
     totalOnline,
     activeChatting,
@@ -23,8 +30,8 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
   matchmaker.setOnCountUpdate(notifyCounts);
   const nearbyManager = new NearbyRoomManager(io);
 
-  // Periodic background heartbeat sync every 3 seconds
-  setInterval(notifyCounts, 3000);
+  // Periodic background heartbeat sync every 5 seconds (emits only when counts change)
+  setInterval(notifyCounts, 5000);
 
   io.on('connection', (socket: Socket) => {
     console.log(`[Socket] User connected: ${socket.id}`);
