@@ -33,7 +33,9 @@ export const SafetyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [blockedUsers, setBlockedUsers] = useState<string[]>(() => {
     try {
       const stored = localStorage.getItem(BLOCKED_USERS_STORAGE_KEY);
-      return stored ? JSON.parse(stored) : [];
+      if (!stored) return [];
+      const parsed = JSON.parse(stored);
+      return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
     } catch {
       return [];
     }
@@ -67,6 +69,21 @@ export const SafetyProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const isUserBlocked = (userId: string) => {
     return blockedUsers.includes(userId);
   };
+
+  useEffect(() => {
+    if (!isBanned || !bannedUntil) return;
+    const msLeft = bannedUntil - Date.now();
+    if (msLeft <= 0) {
+      setIsBanned(false);
+      setBannedUntil(undefined);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setIsBanned(false);
+      setBannedUntil(undefined);
+    }, msLeft);
+    return () => clearTimeout(timer);
+  }, [isBanned, bannedUntil]);
 
   const agreeToGuidelines = () => {
     setHasAgreedToGuidelines(true);

@@ -73,7 +73,7 @@ export const MingleoLogo: React.FC<MingleoLogoProps> = ({
             size === 'sm' ? 'text-xl' : size === 'lg' ? 'text-3xl' : 'text-2xl'
           }`}
         >
-          <span className="text-slate-900 dark:text-white font-extrabold transition-colors">
+          <span className="text-white font-extrabold transition-colors">
             Mingle
           </span>
           <span className="bg-gradient-to-tr from-brand-pink via-brand-purple to-brand-cyan bg-clip-text text-transparent font-black ml-[1px]">

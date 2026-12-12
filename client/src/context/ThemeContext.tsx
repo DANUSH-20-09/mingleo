@@ -15,16 +15,16 @@ const THEME_STORAGE_KEY = 'mingleo_theme';
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setThemeState] = useState<Theme>(() => {
     if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem(THEME_STORAGE_KEY) as Theme | null;
-      if (stored === 'light' || stored === 'dark') {
-        return stored;
-      }
-      // Check system preference if no stored setting
-      if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-        return 'light';
+      try {
+        const stored = localStorage.getItem(THEME_STORAGE_KEY) as Theme | null;
+        if (stored === 'light' || stored === 'dark') {
+          return stored;
+        }
+      } catch {
+        // Ignore restricted storage access
       }
     }
-    return 'dark'; // Default to dark theme matching modern video chat
+    return 'dark'; // Default to dark theme matching Mingleo UI
   });
 
   useEffect(() => {
@@ -40,7 +40,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       root.setAttribute('data-theme', 'light');
       root.style.colorScheme = 'light';
     }
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore restricted storage write
+    }
   }, [theme]);
 
   const toggleTheme = () => {

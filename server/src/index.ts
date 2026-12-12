@@ -35,7 +35,7 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json());
+app.use(express.json({ limit: '64kb' }));
 app.use('/api/auth', createAuthRouter());
 
 // Initialize Socket.io with robust timeouts and WebRTC signaling capabilities
@@ -172,13 +172,18 @@ app.get('/api/languages', (_req: Request, res: Response) => {
 
 // Moderation test API for testing toxic filters
 app.post('/api/moderation/test', (req: Request, res: Response) => {
-  const { text } = req.body;
-  const analysis = analyzeTextContent(text || '');
-  res.json({ input: text, analysis });
+  const raw = typeof req.body?.text === 'string' ? req.body.text.slice(0, 2000) : '';
+  const analysis = analyzeTextContent(raw);
+  res.json({ input: raw, analysis });
 });
 
-// Reports overview endpoint (admin / auditing)
-app.get('/api/reports', (_req: Request, res: Response) => {
+// Reports overview endpoint (protected by ADMIN_KEY env var)
+app.get('/api/reports', (req: Request, res: Response) => {
+  const adminKey = (process.env.ADMIN_KEY || '').trim();
+  const providedKey = String(req.headers['x-admin-key'] || '').trim();
+  if (!adminKey || providedKey !== adminKey) {
+    return res.status(403).json({ error: 'Forbidden: valid admin key required.' });
+  }
   res.json({ reports: store.getReports() });
 });
 

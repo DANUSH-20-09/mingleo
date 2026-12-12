@@ -13,6 +13,25 @@ export interface AuthUser {
 
 const usersByEmail = new Map<string, AuthUser>();
 const TOKEN_SECRET = process.env.AUTH_SECRET || crypto.randomBytes(32).toString('hex');
+if (!process.env.AUTH_SECRET) {
+  console.warn('[Auth] AUTH_SECRET is not set; using ephemeral secret (sessions reset on server restart).');
+}
+
+const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkAuthRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = authRateBuckets.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    authRateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 30) {
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
 
 function hashPassword(password: string): string {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -84,6 +103,11 @@ export function createAuthRouter(): Router {
 
   // Email + Password Sign Up
   router.post('/signup', (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(clientIp)) {
+      return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
+    }
+
     const name = String(req.body?.name || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -91,11 +115,11 @@ export function createAuthRouter(): Router {
     if (!name || name.length < 2) {
       return res.status(400).json({ error: 'Please enter a display name (at least 2 characters).' });
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
     }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    if (password.trim().length < 6 || password.length > 128) {
+      return res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
     }
 
     if (usersByEmail.has(email)) {
@@ -120,11 +144,16 @@ export function createAuthRouter(): Router {
 
   // Email + Password Login
   router.post('/login', (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(clientIp)) {
+      return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
+    }
+
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
 
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email and password are required.' });
+    if (!email || email.length > 254 || !password || password.length > 128) {
+      return res.status(400).json({ error: 'Valid email and password are required.' });
     }
 
     const user = usersByEmail.get(email);
@@ -140,8 +169,13 @@ export function createAuthRouter(): Router {
 
   // Google Sign-In ID Token verification via Google tokeninfo endpoint
   router.post('/google', async (req: Request, res: Response) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(clientIp)) {
+      return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
+    }
+
     const credential = String(req.body?.credential || '').trim();
-    if (!credential) {
+    if (!credential || credential.length > 8192) {
       return res.status(400).json({ error: 'Missing Google credential token.' });
     }
 
@@ -160,7 +194,8 @@ export function createAuthRouter(): Router {
       }
 
       const email = String(info.email || '').trim().toLowerCase();
-      if (!email || info.email_verified === 'false') {
+      const isEmailVerified = info.email_verified === true || info.email_verified === 'true';
+      if (!email || !isEmailVerified) {
         return res.status(401).json({ error: 'Verified Google email is required.' });
       }
 

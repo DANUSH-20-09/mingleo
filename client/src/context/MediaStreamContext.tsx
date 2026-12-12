@@ -38,6 +38,10 @@ export const MediaStreamProvider: React.FC<{
   const [availableSpeakers, setAvailableSpeakers] = useState<MediaDeviceInfo[]>([]);
 
   const localStreamRef = useRef<MediaStream | null>(null);
+  const facingModeRef = useRef<'user' | 'environment'>('user');
+  const inFlightInitRef = useRef<Promise<MediaStream | null> | null>(null);
+  const isAudioMutedRef = useRef<boolean>(false);
+  const isVideoDisabledRef = useRef<boolean>(false);
 
   const refreshDevices = useCallback(async () => {
     const devices = await getAvailableDevices();
@@ -62,71 +66,145 @@ export const MediaStreamProvider: React.FC<{
   }, [settings]);
 
   const initializeMedia = useCallback(async (overrideFacingMode?: 'user' | 'environment'): Promise<MediaStream | null> => {
-    setMediaState('requesting');
-    setErrorDiagnosis(null);
-
-    const targetFacing = overrideFacingMode || facingMode;
-
-    try {
-      // If an existing stream is already active, stop it cleanly first
-      if (localStreamRef.current) {
-        stopMediaStream(localStreamRef.current);
-        localStreamRef.current = null;
-      }
-
-      const stream = await requestUserMedia(settingsRef.current, targetFacing);
-      // Guarantee audio tracks are unmuted and active on acquisition
-      stream.getAudioTracks().forEach(t => {
-        t.enabled = true;
-      });
-
-      localStreamRef.current = stream;
-      setLocalStream(stream);
-      setMediaState('ready');
-      setIsAudioMuted(false);
-      setIsVideoDisabled(false);
-
-      await refreshDevices();
-      return stream;
-    } catch (err: any) {
-      console.error('[MediaStreamContext] getUserMedia failed:', err);
-      const diagnosis = diagnoseMediaError(err);
-      setErrorDiagnosis(diagnosis);
-      setMediaState('error');
-      return null;
+    if (inFlightInitRef.current && !overrideFacingMode) {
+      return inFlightInitRef.current;
     }
-  }, [facingMode, refreshDevices]);
+
+    const targetFacing = overrideFacingMode || facingModeRef.current;
+    facingModeRef.current = targetFacing;
+
+    const runInit = async (): Promise<MediaStream | null> => {
+      setMediaState('requesting');
+      setErrorDiagnosis(null);
+
+      try {
+        // Stop any previously active stream cleanly first
+        if (localStreamRef.current) {
+          stopMediaStream(localStreamRef.current);
+          localStreamRef.current = null;
+        }
+
+        const stream = await requestUserMedia(settingsRef.current, targetFacing);
+        stream.getAudioTracks().forEach(t => {
+          t.enabled = !isAudioMutedRef.current;
+        });
+        stream.getVideoTracks().forEach(t => {
+          t.enabled = !isVideoDisabledRef.current;
+        });
+
+        localStreamRef.current = stream;
+        setLocalStream(stream);
+        setMediaState('ready');
+        setIsAudioMuted(false);
+        setIsVideoDisabled(false);
+        isAudioMutedRef.current = false;
+        isVideoDisabledRef.current = false;
+
+        await refreshDevices();
+        return stream;
+      } catch (err: any) {
+        console.error('[MediaStreamContext] getUserMedia failed:', err);
+        const diagnosis = diagnoseMediaError(err);
+        setErrorDiagnosis(diagnosis);
+        setMediaState('error');
+        return null;
+      } finally {
+        inFlightInitRef.current = null;
+      }
+    };
+
+    const promise = runInit();
+    inFlightInitRef.current = promise;
+    return promise;
+  }, [refreshDevices]);
+
+  // Apply live audio constraint changes and re-initialize stream when device/resolution settings change
+  const prevMediaConfigRef = useRef({
+    selectedCameraId: settings.selectedCameraId,
+    selectedMicrophoneId: settings.selectedMicrophoneId,
+    videoQuality: settings.videoQuality,
+    echoCancellation: settings.echoCancellation,
+    noiseSuppression: settings.noiseSuppression,
+    autoGainControl: settings.autoGainControl,
+  });
+
+  useEffect(() => {
+    const prev = prevMediaConfigRef.current;
+    const deviceOrQualityChanged =
+      prev.selectedCameraId !== settings.selectedCameraId ||
+      prev.selectedMicrophoneId !== settings.selectedMicrophoneId ||
+      prev.videoQuality !== settings.videoQuality;
+    const audioDspChanged =
+      prev.echoCancellation !== settings.echoCancellation ||
+      prev.noiseSuppression !== settings.noiseSuppression ||
+      prev.autoGainControl !== settings.autoGainControl;
+
+    prevMediaConfigRef.current = {
+      selectedCameraId: settings.selectedCameraId,
+      selectedMicrophoneId: settings.selectedMicrophoneId,
+      videoQuality: settings.videoQuality,
+      echoCancellation: settings.echoCancellation,
+      noiseSuppression: settings.noiseSuppression,
+      autoGainControl: settings.autoGainControl,
+    };
+
+    if (!localStreamRef.current) return;
+
+    if (deviceOrQualityChanged) {
+      void initializeMedia();
+      return;
+    }
+
+    if (audioDspChanged) {
+      localStreamRef.current.getAudioTracks().forEach(track => {
+        if (typeof track.applyConstraints === 'function') {
+          track.applyConstraints({
+            echoCancellation: settings.echoCancellation,
+            noiseSuppression: settings.noiseSuppression,
+            autoGainControl: settings.autoGainControl,
+          }).catch(() => {});
+        }
+      });
+    }
+  }, [
+    settings.selectedCameraId,
+    settings.selectedMicrophoneId,
+    settings.videoQuality,
+    settings.echoCancellation,
+    settings.noiseSuppression,
+    settings.autoGainControl,
+    initializeMedia,
+  ]);
 
   // Toggle Audio
   const toggleAudio = useCallback((forceState?: boolean) => {
-    setIsAudioMuted(prevMuted => {
-      const nextMuted = (typeof forceState === 'boolean') ? forceState : !prevMuted;
-      const nextEnabled = !nextMuted;
-      if (localStreamRef.current) {
-        localStreamRef.current.getAudioTracks().forEach(t => { t.enabled = nextEnabled; });
-      }
-      return nextMuted;
-    });
+    const nextMuted = typeof forceState === 'boolean' ? forceState : !isAudioMutedRef.current;
+    const nextEnabled = !nextMuted;
+    isAudioMutedRef.current = nextMuted;
+    setIsAudioMuted(nextMuted);
+    if (localStreamRef.current) {
+      localStreamRef.current.getAudioTracks().forEach(t => { t.enabled = nextEnabled; });
+    }
   }, []);
 
   // Toggle Video
   const toggleVideo = useCallback((forceState?: boolean) => {
-    setIsVideoDisabled(prevDisabled => {
-      const nextDisabled = (typeof forceState === 'boolean') ? forceState : !prevDisabled;
-      const nextEnabled = !nextDisabled;
-      if (localStreamRef.current) {
-        localStreamRef.current.getVideoTracks().forEach(t => { t.enabled = nextEnabled; });
-      }
-      return nextDisabled;
-    });
+    const nextDisabled = typeof forceState === 'boolean' ? forceState : !isVideoDisabledRef.current;
+    const nextEnabled = !nextDisabled;
+    isVideoDisabledRef.current = nextDisabled;
+    setIsVideoDisabled(nextDisabled);
+    if (localStreamRef.current) {
+      localStreamRef.current.getVideoTracks().forEach(t => { t.enabled = nextEnabled; });
+    }
   }, []);
 
   // Flip Camera (Front / Rear)
   const flipCamera = useCallback(async () => {
-    const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+    const nextFacing = facingModeRef.current === 'user' ? 'environment' : 'user';
+    facingModeRef.current = nextFacing;
     setFacingMode(nextFacing);
     await initializeMedia(nextFacing);
-  }, [facingMode, initializeMedia]);
+  }, [initializeMedia]);
 
   // Listen for device changes (e.g. plugging in or unplugging USB headset/webcam)
   useEffect(() => {

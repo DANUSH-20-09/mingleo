@@ -65,18 +65,33 @@ export const AuthPage: React.FC = () => {
     script.async = true;
     script.defer = true;
     script.onload = initGoogleButton;
+    script.onerror = () => {
+      setErrorMsg('Google Sign-In could not load right now. Please use email and password below.');
+    };
     document.head.appendChild(script);
+    return () => {
+      script.onload = null;
+      script.onerror = null;
+    };
   }, [googleClientId, loginWithGoogle, mode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    if (mode === 'signup' && name.trim().length < 2) {
+      setErrorMsg('Please enter a display name (at least 2 characters).');
+      return;
+    }
+    if (mode === 'signup' && password.trim().length < 6) {
+      setErrorMsg('Password must be at least 6 non-space characters.');
+      return;
+    }
     setIsSubmitting(true);
     try {
       if (mode === 'signup') {
-        await signup(name, email, password);
+        await signup(name.trim(), email.trim(), password);
       } else {
-        await login(email, password);
+        await login(email.trim(), password);
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Authentication failed. Please try again.');
@@ -87,7 +102,7 @@ export const AuthPage: React.FC = () => {
 
   const handleFallbackGoogleClick = () => {
     setErrorMsg(
-      'Google Sign-In needs GOOGLE_CLIENT_ID configured in your backend environment variables (Google Cloud OAuth Web Client ID).'
+      'Google Sign-In is temporarily unavailable on this server. Please sign in or create an account with your email below.'
     );
   };
 
@@ -107,7 +122,7 @@ export const AuthPage: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-400">
             {mode === 'login'
-              ? 'Sign in to join live video chat & nearby encrypted voice.'
+              ? 'Sign in to join live random video chat worldwide.'
               : 'Sign up in seconds to start meeting people worldwide.'}
           </p>
         </div>
@@ -116,8 +131,10 @@ export const AuthPage: React.FC = () => {
         <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#080d1a] border border-slate-800 text-xs font-bold">
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => {
               setMode('login');
+              setShowPassword(false);
               setErrorMsg(null);
             }}
             className={`py-2 rounded-lg transition-all ${
@@ -130,8 +147,10 @@ export const AuthPage: React.FC = () => {
           </button>
           <button
             type="button"
+            disabled={isSubmitting}
             onClick={() => {
               setMode('signup');
+              setShowPassword(false);
               setErrorMsg(null);
             }}
             className={`py-2 rounded-lg transition-all ${
@@ -158,6 +177,7 @@ export const AuthPage: React.FC = () => {
           ) : (
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={handleFallbackGoogleClick}
               className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow transition-colors"
             >
@@ -201,6 +221,7 @@ export const AuthPage: React.FC = () => {
                 <User className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
+                  autoComplete="name"
                   required
                   minLength={2}
                   maxLength={32}
@@ -221,6 +242,7 @@ export const AuthPage: React.FC = () => {
               <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type="email"
+                autoComplete="email"
                 required
                 value={email}
                 onChange={e => setEmail(e.target.value)}
@@ -238,8 +260,9 @@ export const AuthPage: React.FC = () => {
               <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
                 type={showPassword ? 'text' : 'password'}
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                 required
-                minLength={6}
+                minLength={mode === 'signup' ? 6 : 1}
                 value={password}
                 onChange={e => setPassword(e.target.value)}
                 placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}

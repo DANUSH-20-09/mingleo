@@ -4,6 +4,7 @@ import {
   X,
   Camera,
   Mic,
+  Volume2,
   Globe,
   ShieldCheck,
   Trash2
@@ -34,22 +35,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [availableMics, setAvailableMics] = useState<MediaDeviceInfo[]>([]);
+  const [availableSpeakers, setAvailableSpeakers] = useState<MediaDeviceInfo[]>([]);
   const [activeTab, setActiveTab] = useState<'devices' | 'audio_video' | 'language' | 'safety'>('devices');
 
   useEffect(() => {
-    if (isOpen) {
-      getAvailableDevices().then(devices => {
-        setAvailableCameras(devices.cameras);
-        setAvailableMics(devices.microphones);
-      });
-    }
-  }, [isOpen]);
+    if (!isOpen) return;
+    getAvailableDevices().then(devices => {
+      setAvailableCameras(devices.cameras.filter(d => d.deviceId));
+      setAvailableMics(devices.microphones.filter(d => d.deviceId));
+      setAvailableSpeakers(devices.speakers.filter(d => d.deviceId));
+    });
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md">
-      <div className="w-full max-w-lg glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 max-h-[90vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
+    <div
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Application Settings"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-lg glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 max-h-[90vh] flex flex-col animate-in fade-in zoom-in-95 duration-200"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -62,6 +78,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close settings"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
@@ -72,6 +90,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Tab Navigation */}
         <div className="flex items-center gap-1.5 p-1 bg-dark-900 rounded-xl border border-slate-800 text-xs">
           <button
+            type="button"
             onClick={() => setActiveTab('devices')}
             className={`flex-1 py-1.5 rounded-lg font-medium transition-all ${
               activeTab === 'devices' ? 'bg-brand-purple text-white shadow' : 'text-slate-400 hover:text-white'
@@ -80,6 +99,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             Devices
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('audio_video')}
             className={`flex-1 py-1.5 rounded-lg font-medium transition-all ${
               activeTab === 'audio_video' ? 'bg-brand-purple text-white shadow' : 'text-slate-400 hover:text-white'
@@ -88,6 +108,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             Quality & Audio
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('language')}
             className={`flex-1 py-1.5 rounded-lg font-medium transition-all ${
               activeTab === 'language' ? 'bg-brand-purple text-white shadow' : 'text-slate-400 hover:text-white'
@@ -96,6 +117,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             Language
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('safety')}
             className={`flex-1 py-1.5 rounded-lg font-medium transition-all ${
               activeTab === 'safety' ? 'bg-brand-purple text-white shadow' : 'text-slate-400 hover:text-white'
@@ -119,15 +141,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => onUpdateSettings({ selectedCameraId: e.target.value })}
                   className="w-full bg-dark-900 border border-slate-800 rounded-xl p-2.5 text-white focus:outline-none focus:border-brand-purple"
                 >
-                  {availableCameras.length > 0 ? (
-                    availableCameras.map(cam => (
-                      <option key={cam.deviceId} value={cam.deviceId}>
-                        {cam.label || `Camera ${cam.deviceId.slice(0, 5)}...`}
-                      </option>
-                    ))
-                  ) : (
-                    <option value="">Default System Camera</option>
-                  )}
+                  <option value="">Default System Camera</option>
+                  {availableCameras.map((cam, idx) => (
+                    <option key={cam.deviceId || `cam_${idx}`} value={cam.deviceId}>
+                      {cam.label || `Camera ${idx + 1}`}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -141,19 +160,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => onUpdateSettings({ selectedMicrophoneId: e.target.value })}
                   className="w-full bg-dark-900 border border-slate-800 rounded-xl p-2.5 text-white focus:outline-none focus:border-brand-purple"
                 >
-                  {availableMics.length > 0 ? (
-                    availableMics.map(mic => (
-                      <option key={mic.deviceId} value={mic.deviceId}>
-                        {mic.label || `Microphone ${mic.deviceId.slice(0, 5)}...`}
-                      </option>
-                    ))
-                  ) : (
-                    <option value="">Default System Microphone</option>
-                  )}
+                  <option value="">Default System Microphone</option>
+                  {availableMics.map((mic, idx) => (
+                    <option key={mic.deviceId || `mic_${idx}`} value={mic.deviceId}>
+                      {mic.label || `Microphone ${idx + 1}`}
+                    </option>
+                  ))}
                 </select>
               </div>
 
-              <div className="flex items-center justify-between p-3 rounded-xl bg-dark-900/80 border border-slate-800">
+              {availableSpeakers.length > 0 && (
+                <div className="space-y-1.5">
+                  <label className="text-slate-300 font-semibold flex items-center gap-1.5">
+                    <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+                    Select Speaker / Audio Output
+                  </label>
+                  <select
+                    value={settings.selectedAudioOutputId}
+                    onChange={(e) => onUpdateSettings({ selectedAudioOutputId: e.target.value })}
+                    className="w-full bg-dark-900 border border-slate-800 rounded-xl p-2.5 text-white focus:outline-none focus:border-brand-purple"
+                  >
+                    <option value="">Default System Speaker</option>
+                    {availableSpeakers.map((spk, idx) => (
+                      <option key={spk.deviceId || `spk_${idx}`} value={spk.deviceId}>
+                        {spk.label || `Speaker ${idx + 1}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <label className="flex items-center justify-between p-3 rounded-xl bg-dark-900/80 border border-slate-800 cursor-pointer">
                 <span className="text-slate-300 font-medium">Mirror My Video Preview</span>
                 <input
                   type="checkbox"
@@ -161,7 +198,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) => onUpdateSettings({ mirrorSelfVideo: e.target.checked })}
                   className="rounded text-brand-purple focus:ring-brand-purple bg-dark-950"
                 />
-              </div>
+              </label>
             </div>
           )}
 
@@ -220,6 +257,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="checkbox"
                     checked={settings.autoGainControl}
                     onChange={(e) => onUpdateSettings({ autoGainControl: e.target.checked })}
+                    className="rounded text-brand-cyan"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl bg-dark-900 border border-slate-800 cursor-pointer">
+                  <span>Sound Effects (Match &amp; Chat Chimes)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.soundEffectsEnabled}
+                    onChange={(e) => onUpdateSettings({ soundEffectsEnabled: e.target.checked })}
+                    className="rounded text-brand-cyan"
+                  />
+                </label>
+
+                <label className="flex items-center justify-between p-2.5 rounded-xl bg-dark-900 border border-slate-800 cursor-pointer">
+                  <span>Live Speech Safety Filter (Desktop)</span>
+                  <input
+                    type="checkbox"
+                    checked={settings.speechSafetyConsent}
+                    onChange={(e) => onUpdateSettings({ speechSafetyConsent: e.target.checked })}
                     className="rounded text-brand-cyan"
                   />
                 </label>
@@ -295,6 +352,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* Footer */}
         <div className="pt-3 border-t border-slate-800 flex justify-end">
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2 rounded-xl bg-brand-purple hover:bg-brand-purple/80 font-bold text-white text-xs transition-colors"
           >

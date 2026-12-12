@@ -99,17 +99,19 @@ function collapseRepeats(text: string): string {
 }
 
 /**
- * Removes spacing tricks (e.g., "f u c k" or "p u k u")
+ * Collapses single-character spacing tricks (e.g., "f u c k" -> "fuck") without merging separate words
  */
-function removeSpacedTricks(text: string): string {
-  return text.replace(/\s+/g, '');
+function collapseSpacedLetters(text: string): string {
+  return text.replace(/(^|[^\p{L}\p{N}])((?:\p{L}\s+){2,}\p{L})(?=[^\p{L}\p{N}]|$)/gu, (_m, prefix, seq) => {
+    return prefix + seq.replace(/\s+/g, '');
+  });
 }
 
 /**
  * Multilingual toxicity & harassment analyzer
  */
 export function analyzeTextContent(rawText: string): ModerationResult {
-  if (!rawText || rawText.trim().length === 0) {
+  if (!rawText || typeof rawText !== 'string' || rawText.trim().length === 0) {
     return {
       isHarmful: false,
       severity: 'low',
@@ -118,14 +120,15 @@ export function analyzeTextContent(rawText: string): ModerationResult {
     };
   }
 
-  const normalized = normalizeText(rawText);
+  const boundedText = rawText.slice(0, 2000);
+  const normalized = normalizeText(boundedText);
   const collapsed = collapseRepeats(normalized);
-  const unspaced = removeSpacedTricks(normalized);
+  const despaced = collapseSpacedLetters(normalized);
   const detectedTerms: string[] = [];
 
   // 1. Check severe violent threats first
   for (const pattern of SEVERE_THREAT_PATTERNS) {
-    if (pattern.test(rawText) || pattern.test(normalized) || pattern.test(collapsed)) {
+    if (pattern.test(boundedText) || pattern.test(normalized) || pattern.test(collapsed)) {
       return {
         isHarmful: true,
         category: 'threat',
@@ -139,7 +142,7 @@ export function analyzeTextContent(rawText: string): ModerationResult {
 
   // 2. Check non-consensual sexual harassment / exploitation
   for (const pattern of SEXUAL_HARASSMENT_PATTERNS) {
-    if (pattern.test(rawText) || pattern.test(normalized) || pattern.test(collapsed)) {
+    if (pattern.test(boundedText) || pattern.test(normalized) || pattern.test(collapsed)) {
       return {
         isHarmful: true,
         category: 'sexual',
@@ -166,13 +169,13 @@ export function analyzeTextContent(rawText: string): ModerationResult {
   for (const bank of allWordBanks) {
     for (const term of bank.list) {
       const termNormalized = term.toLowerCase();
-      
-      // Match exact words or boundary-separated words
-      const wordRegex = new RegExp(`(^|\\W)${escapeRegExp(termNormalized)}(\\W|$)`, 'i');
-      const unspacedIncludes = unspaced.includes(termNormalized) && termNormalized.length >= 4;
-      const collapsedMatch = wordRegex.test(collapsed);
 
-      if (wordRegex.test(normalized) || collapsedMatch || unspacedIncludes || rawText.includes(term)) {
+      // Match exact words with Unicode-aware word boundaries (prevents false positives like 'blunder' -> 'lund')
+      const wordRegex = new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(termNormalized)}([^\\p{L}\\p{N}]|$)`, 'iu');
+      const collapsedMatch = wordRegex.test(collapsed);
+      const despacedMatch = wordRegex.test(despaced);
+
+      if (wordRegex.test(normalized) || collapsedMatch || despacedMatch) {
         if (!detectedTerms.includes(term)) {
           detectedTerms.push(term);
           detectedLang = bank.lang;
@@ -190,7 +193,7 @@ export function analyzeTextContent(rawText: string): ModerationResult {
       confidence: Math.min(0.7 + detectedTerms.length * 0.1, 0.96),
       detectedTerms,
       language: detectedLang,
-      sanitizedText: sanitizeText(rawText, detectedTerms),
+      sanitizedText: sanitizeText(boundedText, detectedTerms),
       reason: `Inappropriate language or harassment detected in ${detectedLang}.`
     };
   }

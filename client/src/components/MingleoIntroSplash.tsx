@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Globe, Shield, Zap } from 'lucide-react';
 import { MingleoLogo } from './MingleoLogo';
@@ -10,6 +10,23 @@ interface MingleoIntroSplashProps {
 export const MingleoIntroSplash: React.FC<MingleoIntroSplashProps> = ({ onComplete }) => {
   const [isVisible, setIsVisible] = useState<boolean>(true);
   const [statusText, setStatusText] = useState<string>('Initializing peer network...');
+  const finishedRef = useRef<boolean>(false);
+  const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const t3Ref = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const handleFinish = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    if (t3Ref.current) {
+      clearTimeout(t3Ref.current);
+      t3Ref.current = null;
+    }
+    setIsVisible(false);
+    exitTimerRef.current = setTimeout(() => {
+      exitTimerRef.current = null;
+      onComplete();
+    }, 400);
+  }, [onComplete]);
 
   useEffect(() => {
     const t1 = setTimeout(() => {
@@ -20,23 +37,17 @@ export const MingleoIntroSplash: React.FC<MingleoIntroSplashProps> = ({ onComple
       setStatusText('Ready to meet strangers!');
     }, 1200);
 
-    const t3 = setTimeout(() => {
+    t3Ref.current = setTimeout(() => {
       handleFinish();
     }, 1800);
 
     return () => {
       clearTimeout(t1);
       clearTimeout(t2);
-      clearTimeout(t3);
+      if (t3Ref.current) clearTimeout(t3Ref.current);
+      if (exitTimerRef.current) clearTimeout(exitTimerRef.current);
     };
-  }, []);
-
-  const handleFinish = () => {
-    setIsVisible(false);
-    setTimeout(() => {
-      onComplete();
-    }, 400);
-  };
+  }, [handleFinish]);
 
   return (
     <AnimatePresence>

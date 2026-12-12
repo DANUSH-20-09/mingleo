@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Sparkles, X, Lock, Cpu, Globe2, EyeOff } from 'lucide-react';
 import { APP_NAME } from '../config/constants';
 
@@ -8,11 +8,29 @@ interface AboutPrivacyModalProps {
 }
 
 export const AboutPrivacyModal: React.FC<AboutPrivacyModalProps> = ({ isOpen, onClose }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md">
-      <div className="w-full max-w-xl glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 max-h-[85vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
+    <div
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="About Mingleo and Privacy Policy"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 max-h-[85vh] flex flex-col animate-in fade-in zoom-in-95 duration-200"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -25,6 +43,8 @@ export const AboutPrivacyModal: React.FC<AboutPrivacyModalProps> = ({ isOpen, on
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close about modal"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
@@ -47,10 +67,10 @@ export const AboutPrivacyModal: React.FC<AboutPrivacyModalProps> = ({ isOpen, on
           <div className="p-3.5 rounded-2xl bg-dark-900 border border-slate-800 space-y-1.5">
             <div className="flex items-center gap-2 font-bold text-white">
               <Lock className="w-4 h-4 text-brand-cyan" />
-              <span>No Accounts or Phone Numbers Required</span>
+              <span>Private Accounts & Stranger Anonymity</span>
             </div>
             <p className="text-slate-400 text-[11px]">
-              You join as an anonymous guest with a temporary session ID. No real identities, phone numbers, or email addresses are ever gathered or exposed.
+              Your email and account credentials are kept strictly private for sign-in security and are never shared with strangers in live video rooms.
             </p>
           </div>
 
@@ -78,6 +98,7 @@ export const AboutPrivacyModal: React.FC<AboutPrivacyModalProps> = ({ isOpen, on
         {/* Footer */}
         <div className="pt-3 border-t border-slate-800 flex justify-end">
           <button
+            type="button"
             onClick={onClose}
             className="px-5 py-2 rounded-xl bg-brand-cyan hover:bg-brand-cyan/80 font-bold text-dark-950 text-xs transition-colors"
           >

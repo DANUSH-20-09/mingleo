@@ -1,21 +1,41 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ShieldCheck, X, AlertOctagon, HeartHandshake, EyeOff, Ban } from 'lucide-react';
 import { APP_NAME } from '../config/constants';
 
 interface CommunityGuidelinesModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onAgree?: () => void;
 }
 
 export const CommunityGuidelinesModal: React.FC<CommunityGuidelinesModalProps> = ({
   isOpen,
   onClose,
+  onAgree,
 }) => {
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md">
-      <div className="w-full max-w-xl glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 max-h-[85vh] flex flex-col animate-in fade-in zoom-in-95 duration-200">
+    <div
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Community Safety Guidelines"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-xl glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 max-h-[85vh] flex flex-col animate-in fade-in zoom-in-95 duration-200"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -28,6 +48,8 @@ export const CommunityGuidelinesModal: React.FC<CommunityGuidelinesModalProps> =
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close community guidelines"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
@@ -81,7 +103,11 @@ export const CommunityGuidelinesModal: React.FC<CommunityGuidelinesModalProps> =
         {/* Footer */}
         <div className="pt-3 border-t border-slate-800 flex justify-end">
           <button
-            onClick={onClose}
+            type="button"
+            onClick={() => {
+              onAgree?.();
+              onClose();
+            }}
             className="px-5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-white text-xs transition-colors"
           >
             I Understand & Agree

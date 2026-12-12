@@ -1,8 +1,12 @@
 // Procedural Web Audio API sound synthesizer
 let audioCtx: AudioContext | null = null;
+let soundsEnabled = true;
 
 function getAudioContext(): AudioContext | null {
-  if (typeof window === 'undefined') return null;
+  if (!soundsEnabled || typeof window === 'undefined') return null;
+  if (audioCtx && audioCtx.state === 'closed') {
+    audioCtx = null;
+  }
   if (!audioCtx) {
     const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
     if (AudioContextClass) {
@@ -10,12 +14,16 @@ function getAudioContext(): AudioContext | null {
     }
   }
   if (audioCtx && audioCtx.state === 'suspended') {
-    audioCtx.resume();
+    audioCtx.resume().catch(() => {});
   }
   return audioCtx;
 }
 
 export const SoundEffects = {
+  setEnabled: (enabled: boolean) => {
+    soundsEnabled = !!enabled;
+  },
+  isEnabled: () => soundsEnabled,
   playMatchSound: () => {
     try {
       const ctx = getAudioContext();

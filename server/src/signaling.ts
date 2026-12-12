@@ -45,19 +45,22 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
     });
 
     const resolvePartnerSocket = (to?: string, roomId?: string): Socket | undefined => {
-      if (to) {
-        const direct = io.sockets.sockets.get(to);
-        if (direct) return direct;
-      }
+      const session = store.getSession(socket.id);
       if (roomId) {
         const room = store.getRoom(roomId);
-        if (room) {
-          const targetId = room.peerA === socket.id ? room.peerB : room.peerA;
-          if (targetId) return io.sockets.sockets.get(targetId);
+        if (!room || (room.peerA !== socket.id && room.peerB !== socket.id)) {
+          return undefined;
         }
+        const targetId = room.peerA === socket.id ? room.peerB : room.peerA;
+        if (to && to !== targetId) {
+          return undefined;
+        }
+        return targetId ? io.sockets.sockets.get(targetId) : undefined;
       }
-      const session = store.getSession(socket.id);
       if (session?.partnerSocketId) {
+        if (to && to !== session.partnerSocketId) {
+          return undefined;
+        }
         return io.sockets.sockets.get(session.partnerSocketId);
       }
       return undefined;
@@ -178,14 +181,32 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
 
     // Real-Time Chat Message with Multilingual Moderation
     socket.on('chat_message', (data: { roomId: string; text: string }) => {
+      if (!data || typeof data.roomId !== 'string' || typeof data.text !== 'string') return;
       const room = store.getRoom(data.roomId);
-      if (!room) return;
+      if (!room || (room.peerA !== socket.id && room.peerB !== socket.id)) return;
 
       const senderSession = store.getSession(socket.id);
+      if (senderSession?.isBannedUntil && senderSession.isBannedUntil > Date.now()) {
+        const remainingSec = Math.ceil((senderSession.isBannedUntil - Date.now()) / 1000);
+        socket.emit('moderation_warning', {
+          reason: `Chat paused for ${remainingSec}s due to community guidelines strikes.`,
+          category: 'spam',
+          severity: 'high',
+          detectedTerms: [],
+          strikeCount: senderSession.strikeCount,
+          isBanned: true,
+          bannedUntil: senderSession.isBannedUntil
+        });
+        return;
+      }
+
+      const cleanInput = data.text.trim().slice(0, 500);
+      if (!cleanInput) return;
+
       const senderName = senderSession ? senderSession.username : 'User';
 
       // Run toxic language analysis
-      const modResult = analyzeTextContent(data.text);
+      const modResult = analyzeTextContent(cleanInput);
 
       if (modResult.isHarmful) {
         const strikeInfo = store.incrementStrike(socket.id);
@@ -206,7 +227,7 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
         }
       }
 
-      const textToSend = modResult.sanitizedText || data.text;
+      const textToSend = modResult.sanitizedText || cleanInput;
       const messagePayload = {
         id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         senderId: socket.id,
@@ -225,12 +246,13 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
 
     // Emoji Reactions
     socket.on('send_reaction', (data: { roomId: string; emoji: string }) => {
+      if (!data || typeof data.roomId !== 'string' || typeof data.emoji !== 'string') return;
       const room = store.getRoom(data.roomId);
-      if (!room) return;
+      if (!room || (room.peerA !== socket.id && room.peerB !== socket.id)) return;
       const otherSocketId = room.peerA === socket.id ? room.peerB : room.peerA;
       if (otherSocketId) {
         io.to(otherSocketId).emit('receive_reaction', {
-          emoji: data.emoji,
+          emoji: data.emoji.slice(0, 16),
           from: socket.id
         });
       }
@@ -238,12 +260,13 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
 
     // Screen Sharing State Change
     socket.on('screen_share_change', (data: { roomId: string; isSharing: boolean }) => {
+      if (!data || typeof data.roomId !== 'string') return;
       const room = store.getRoom(data.roomId);
-      if (!room) return;
+      if (!room || (room.peerA !== socket.id && room.peerB !== socket.id)) return;
       const otherSocketId = room.peerA === socket.id ? room.peerB : room.peerA;
       if (otherSocketId) {
         io.to(otherSocketId).emit('remote_screen_share_change', {
-          isSharing: data.isSharing,
+          isSharing: !!data.isSharing,
           from: socket.id
         });
       }
@@ -251,13 +274,14 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
 
     // Audio Mute & Camera Toggle Relay (Synchronizes peer indicators cleanly)
     socket.on('media_state_change', (data: { roomId: string; isAudioMuted?: boolean; isVideoDisabled?: boolean }) => {
+      if (!data || typeof data.roomId !== 'string') return;
       const room = store.getRoom(data.roomId);
-      if (!room) return;
+      if (!room || (room.peerA !== socket.id && room.peerB !== socket.id)) return;
       const otherSocketId = room.peerA === socket.id ? room.peerB : room.peerA;
       if (otherSocketId) {
         io.to(otherSocketId).emit('remote_media_state_change', {
-          isAudioMuted: data.isAudioMuted,
-          isVideoDisabled: data.isVideoDisabled,
+          isAudioMuted: typeof data.isAudioMuted === 'boolean' ? data.isAudioMuted : undefined,
+          isVideoDisabled: typeof data.isVideoDisabled === 'boolean' ? data.isVideoDisabled : undefined,
           from: socket.id
         });
       }
@@ -332,12 +356,16 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
 
     // Speech transcription safety check
     socket.on('transcription_check', (data: { text: string; language: string }) => {
-      const result = analyzeTextContent(data.text);
+      if (!data || typeof data.text !== 'string') return;
+      const result = analyzeTextContent(data.text.slice(0, 1000));
       if (result.isHarmful) {
         socket.emit('moderation_warning', {
           reason: `Potentially harmful spoken language detected: ${result.detectedTerms.join(', ')}`,
           category: result.category,
-          severity: result.severity
+          severity: result.severity,
+          detectedTerms: result.detectedTerms,
+          strikeCount: store.getSession(socket.id)?.strikeCount || 1,
+          isBanned: false
         });
       }
     });

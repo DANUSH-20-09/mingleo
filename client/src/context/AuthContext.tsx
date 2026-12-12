@@ -54,34 +54,111 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const saveSession = useCallback((nextToken: string, nextUser: AuthUser) => {
     setToken(nextToken);
     setUser(nextUser);
-    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token: nextToken, user: nextUser }));
+    try {
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({ token: nextToken, user: nextUser }));
+    } catch {
+      // Ignore restricted storage write errors
+    }
   }, []);
+
+  const logout = useCallback(() => {
+    setToken(null);
+    setUser(null);
+    try {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    } catch {
+      // Ignore restricted storage errors
+    }
+  }, []);
+
+  const initialTokenRef = React.useRef<string | null>(token);
 
   useEffect(() => {
     const apiBase = resolveApiBaseUrl();
     if (!apiBase) return;
+    const controller = new AbortController();
 
-    fetch(`${apiBase}/api/auth/config`)
-      .then(res => res.json())
+    fetch(`${apiBase}/api/auth/config`, { signal: controller.signal })
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
         if (data?.googleClientId) {
           setGoogleClientId(String(data.googleClientId).trim());
         }
       })
       .catch(() => {});
+
+    const startupToken = initialTokenRef.current;
+    if (startupToken) {
+      fetch(`${apiBase}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${startupToken}` },
+        signal: controller.signal,
+      })
+        .then(async res => {
+          if (res.status === 401) {
+            logout();
+            return;
+          }
+          if (res.ok) {
+            const data = await res.json().catch(() => null);
+            if (data?.user) {
+              setUser(data.user);
+            }
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => controller.abort();
+  }, [logout]);
+
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key !== AUTH_STORAGE_KEY) return;
+      if (!e.newValue) {
+        setToken(null);
+        setUser(null);
+        return;
+      }
+      try {
+        const parsed = JSON.parse(e.newValue);
+        setToken(parsed?.token || null);
+        setUser(parsed?.user || null);
+      } catch {
+        setToken(null);
+        setUser(null);
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
+
+  const parseJsonSafe = async (res: Response): Promise<any> => {
+    try {
+      return await res.json();
+    } catch {
+      return null;
+    }
+  };
 
   const signup = useCallback(
     async (name: string, email: string, password: string) => {
+      const trimmedName = name.trim();
+      const trimmedEmail = email.trim();
+      if (trimmedName.length < 2) {
+        throw new Error('Please enter a display name (at least 2 characters).');
+      }
+      if (password.trim().length < 6) {
+        throw new Error('Password must be at least 6 non-space characters.');
+      }
       const apiBase = resolveApiBaseUrl();
       const res = await fetch(`${apiBase}/api/auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password }),
+        body: JSON.stringify({ name: trimmedName, email: trimmedEmail, password }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) {
-        throw new Error(data?.error || 'Could not create account.');
+        throw new Error(data?.error || `Could not create account (HTTP ${res.status}).`);
       }
       saveSession(data.token, data.user);
     },
@@ -94,11 +171,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const res = await fetch(`${apiBase}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email: email.trim(), password }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) {
-        throw new Error(data?.error || 'Invalid email or password.');
+        throw new Error(data?.error || `Invalid email or password (HTTP ${res.status}).`);
       }
       saveSession(data.token, data.user);
     },
@@ -113,27 +190,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ credential }),
       });
-      const data = await res.json();
+      const data = await parseJsonSafe(res);
       if (!res.ok) {
-        throw new Error(data?.error || 'Google Sign-In failed.');
+        throw new Error(data?.error || `Google Sign-In failed (HTTP ${res.status}).`);
       }
       saveSession(data.token, data.user);
     },
     [saveSession]
   );
 
-  const logout = useCallback(() => {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-  }, []);
-
   return (
     <AuthContext.Provider
       value={{
         user,
         token,
-        isAuthenticated: !!user,
+        isAuthenticated: !!user && !!token,
         googleClientId,
         signup,
         login,

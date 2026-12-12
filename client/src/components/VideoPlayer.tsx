@@ -12,6 +12,7 @@ interface VideoPlayerProps {
   isScreenShare?: boolean;
   showAudioRing?: boolean;
   muteVideoElement?: boolean;
+  audioOutputId?: string;
   className?: string;
 }
 
@@ -25,6 +26,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
   isVideoOff = false,
   isScreenShare = false,
   muteVideoElement = false,
+  audioOutputId = '',
   className = '',
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -149,6 +151,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
       stream.removeEventListener('addtrack', handleTrackChange);
       stream.removeEventListener('removetrack', handleTrackChange);
       stream.removeEventListener('tracksupdated', handleTrackChange);
+      videoEl.srcObject = null;
+      if (audioEl) audioEl.srcObject = null;
     };
   }, [stream, isLocal]);
 
@@ -167,6 +171,16 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
       });
     }
   }, [shouldMuteAudio, isAudioRestricted, isLocal]);
+
+  // Effect 3: Apply selected speaker / audio output device (setSinkId) when supported
+  useEffect(() => {
+    const audioEl = audioRef.current as (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }) | null;
+    if (isLocal || !audioEl || typeof audioEl.setSinkId !== 'function') return;
+    if (!audioOutputId) return;
+    audioEl.setSinkId(audioOutputId).catch((err: any) => {
+      console.warn('[VideoPlayer] Audio output switch note:', err?.message || err);
+    });
+  }, [audioOutputId, isLocal, stream]);
 
   const handleUnmute = (e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
@@ -229,7 +243,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
           }
         }}
         onPlaying={() => {
-          setHasDecodedFrame(true);
+          if (isLocal || (videoRef.current && videoRef.current.videoWidth > 0)) {
+            setHasDecodedFrame(true);
+          }
         }}
         className={`w-full h-full ${
           isDisplayingVideo ? 'opacity-100 block' : 'opacity-0 pointer-events-none absolute inset-0'
@@ -272,10 +288,11 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
         </div>
       )}
 
-      {/* Sleek Floating Unmute Button (Never blocks video visibility!) */}
+      {/* Sleek Floating Unmute Button (Positioned bottom-right to avoid overlapping top-right Report button) */}
       {isAudioRestricted && !isLocal && (
-        <div className="absolute top-3 right-3 z-30 pointer-events-auto animate-bounce">
+        <div className="absolute bottom-3 right-3 z-30 pointer-events-auto animate-bounce">
           <button
+            type="button"
             onClick={handleUnmute}
             className="px-3.5 py-1.5 rounded-full bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-extrabold shadow-lg shadow-cyan-500/40 flex items-center gap-1.5 transition-transform hover:scale-105"
           >
@@ -304,9 +321,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
         </div>
       )}
 
-      {/* Remote Stranger Muted Indicator */}
-      {!isLocal && isRemoteMuted && (
-        <div className="absolute top-3 right-3 z-20 px-2.5 py-1 rounded-full bg-rose-500/90 backdrop-blur text-[10px] font-bold text-white flex items-center gap-1.5 border border-rose-400 shadow-md pointer-events-none animate-in fade-in">
+      {/* Remote Stranger Muted Indicator (bottom-right to avoid top-right Report button overlap) */}
+      {!isLocal && isRemoteMuted && !isAudioRestricted && (
+        <div className="absolute bottom-3 right-3 z-20 px-2.5 py-1 rounded-full bg-rose-500/90 backdrop-blur text-[10px] font-bold text-white flex items-center gap-1.5 border border-rose-400 shadow-md pointer-events-none animate-in fade-in">
           <MicOff className="w-3.5 h-3.5" />
           <span>STRANGER MUTED</span>
         </div>

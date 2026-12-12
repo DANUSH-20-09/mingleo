@@ -39,6 +39,8 @@ interface SocketContextType {
   inQueueCount: number;
   serverUrl: string;
   setServerUrl: (url: string) => void;
+  matchError: string | null;
+  clearMatchError: () => void;
 }
 
 const SocketContext = createContext<SocketContextType | null>(null);
@@ -52,20 +54,32 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const { setWarning, blockUser } = useSafety();
 
   const [guestId] = useState<string>(() => {
-    let id = sessionStorage.getItem(GUEST_ID_KEY);
-    if (!id) {
-      id = `guest_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
-      sessionStorage.setItem(GUEST_ID_KEY, id);
+    try {
+      let id = sessionStorage.getItem(GUEST_ID_KEY);
+      if (!id) {
+        id = `guest_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
+        sessionStorage.setItem(GUEST_ID_KEY, id);
+      }
+      return id;
+    } catch {
+      return `guest_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
     }
-    return id;
   });
 
   const [username, setUsernameState] = useState<string>(() => {
-    return localStorage.getItem(USERNAME_KEY) || `Viber_${Math.floor(1000 + Math.random() * 9000)}`;
+    try {
+      return localStorage.getItem(USERNAME_KEY) || `Viber_${Math.floor(1000 + Math.random() * 9000)}`;
+    } catch {
+      return `Viber_${Math.floor(1000 + Math.random() * 9000)}`;
+    }
   });
 
   const [selectedLanguage, setSelectedLanguageState] = useState<SupportedLanguage>(() => {
-    return (localStorage.getItem(LANGUAGE_KEY) as SupportedLanguage) || 'telugu';
+    try {
+      return (localStorage.getItem(LANGUAGE_KEY) as SupportedLanguage) || 'telugu';
+    } catch {
+      return 'telugu';
+    }
   });
 
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -78,6 +92,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [onlineCount, setOnlineCount] = useState<number>(1);
   const [activeChattingCount, setActiveChattingCount] = useState<number>(0);
   const [inQueueCount, setInQueueCount] = useState<number>(0);
+  const [matchError, setMatchError] = useState<string | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
   const usernameRef = useRef<string>(username);
@@ -99,26 +114,36 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const setUsername = useCallback((name: string) => {
     usernameRef.current = name;
     setUsernameState(name);
-    localStorage.setItem(USERNAME_KEY, name);
+    try {
+      localStorage.setItem(USERNAME_KEY, name);
+    } catch {}
   }, []);
 
   const setSelectedLanguage = useCallback((lang: SupportedLanguage) => {
     selectedLanguageRef.current = lang;
     setSelectedLanguageState(lang);
-    localStorage.setItem(LANGUAGE_KEY, lang);
+    try {
+      localStorage.setItem(LANGUAGE_KEY, lang);
+    } catch {}
   }, []);
 
   const [serverUrlState, setServerUrlState] = useState<string>(() => {
-    return localStorage.getItem(SERVER_URL_KEY) || (import.meta as any).env?.VITE_SERVER_URL || '';
+    try {
+      return localStorage.getItem(SERVER_URL_KEY) || (import.meta as any).env?.VITE_SERVER_URL || '';
+    } catch {
+      return (import.meta as any).env?.VITE_SERVER_URL || '';
+    }
   });
 
   const setServerUrl = useCallback((url: string) => {
     setServerUrlState(url);
-    if (url.trim()) {
-      localStorage.setItem(SERVER_URL_KEY, url.trim());
-    } else {
-      localStorage.removeItem(SERVER_URL_KEY);
-    }
+    try {
+      if (url.trim()) {
+        localStorage.setItem(SERVER_URL_KEY, url.trim());
+      } else {
+        localStorage.removeItem(SERVER_URL_KEY);
+      }
+    } catch {}
     window.location.reload();
   }, []);
 
@@ -130,7 +155,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
                     window.location.hostname.startsWith('10.') ||
                     window.location.hostname.endsWith('.local');
 
-    const customStoredUrl = localStorage.getItem(SERVER_URL_KEY) || '';
+    let customStoredUrl = '';
+    try {
+      customStoredUrl = localStorage.getItem(SERVER_URL_KEY) || '';
+    } catch {}
     const resolvedServerUrl =
       customStoredUrl ||
       (isLocal && (window.location.port === '5173' || window.location.port === '4173')
@@ -235,7 +263,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     });
 
     socketInstance.on('chat_message', (msg: ChatMessage) => {
-      setMessages(prev => [...prev, msg]);
+      setMessages(prev => [...prev.slice(-199), msg]);
       if (msg.senderId !== socketInstance.id) {
         SoundEffects.playMessageSound();
       }
@@ -252,13 +280,14 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     socketInstance.on('match_error', (data: { message: string }) => {
       setIsSearching(false);
-      alert(data.message);
+      setMatchError(data?.message || 'Unable to join matchmaking queue right now.');
     });
 
     // Fetch initial stats and ICE/TURN configuration silently from configured backend
+    const controller = new AbortController();
     const apiBase = resolvedServerUrl === window.location.origin ? '' : resolvedServerUrl;
-    fetch(`${apiBase}/api/ice-servers`)
-      .then(res => res.json())
+    fetch(`${apiBase}/api/ice-servers`, { signal: controller.signal })
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
         if (Array.isArray(data?.iceServers)) {
           setDynamicIceServers(data.iceServers);
@@ -266,10 +295,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       })
       .catch(() => {});
 
-    fetch(`${apiBase}/api/stats`)
-      .then(res => res.json())
+    fetch(`${apiBase}/api/stats`, { signal: controller.signal })
+      .then(res => (res.ok ? res.json() : null))
       .then(data => {
-        if (data.stats) {
+        if (data?.stats) {
           setOnlineStats(data.stats);
           if (typeof data.stats.totalOnline === 'number') {
             setOnlineCount(Math.max(1, data.stats.totalOnline));
@@ -285,6 +314,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       .catch(() => {});
 
     return () => {
+      controller.abort();
       socketInstance.disconnect();
     };
   }, [guestId, serverUrlState]);
@@ -394,6 +424,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     nextMatch(true);
   }, [blockUser, nextMatch]);
 
+  const clearMatchError = useCallback(() => {
+    setMatchError(null);
+  }, []);
+
   const contextValue = useMemo<SocketContextType>(() => ({
     socket,
     isConnected,
@@ -419,7 +453,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     activeChattingCount,
     inQueueCount,
     serverUrl: serverUrlState,
-    setServerUrl
+    setServerUrl,
+    matchError,
+    clearMatchError
   }), [
     socket,
     isConnected,
@@ -445,7 +481,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     serverUrlState,
     setUsername,
     setSelectedLanguage,
-    setServerUrl
+    setServerUrl,
+    matchError,
+    clearMatchError
   ]);
 
   return (

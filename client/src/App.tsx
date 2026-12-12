@@ -5,7 +5,6 @@ import { MingleoIntroSplash } from './components/MingleoIntroSplash';
 import { SettingsModal } from './components/SettingsModal';
 import { CommunityGuidelinesModal } from './components/CommunityGuidelinesModal';
 import { AboutPrivacyModal } from './components/AboutPrivacyModal';
-import { LoginModal } from './components/LoginModal';
 import { ReportModal } from './components/ReportModal';
 import { Toast } from './components/Toast';
 import { useSocket } from './context/SocketContext';
@@ -42,11 +41,13 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     onlineCount,
     activeChattingCount,
     inQueueCount,
+    matchError,
+    clearMatchError,
   } = useSocket();
 
   const { user, isAuthenticated, logout } = useAuth();
-  const { activeWarning, clearWarning } = useSafety();
-  const { localStream, initializeMedia, stopMedia } = useMediaStream();
+  const { activeWarning, clearWarning, agreeToGuidelines } = useSafety();
+  const { localStream, mediaState, errorDiagnosis, initializeMedia, stopMedia } = useMediaStream();
 
   // Sync authenticated display name into SocketContext
   useEffect(() => {
@@ -73,17 +74,18 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     socket,
     localStream,
     matchData,
+    videoQuality: settings.videoQuality,
     enableDiagnostics: false,
   });
 
   // Entry intro animation state
   const [showIntroSplash, setShowIntroSplash] = useState<boolean>(true);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Modals state
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [isGuidelinesOpen, setIsGuidelinesOpen] = useState<boolean>(false);
   const [isAboutOpen, setIsAboutOpen] = useState<boolean>(false);
-  const [isLoginOpen, setIsLoginOpen] = useState<boolean>(false);
   const [isReportOpen, setIsReportOpen] = useState<boolean>(false);
 
   // Global user interaction listener to unblock audio/video autoplay on mobile Android/iOS
@@ -125,22 +127,29 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     };
   }, [matchData, settings.speechSafetyConsent, socket, selectedLanguage]);
 
-  // Auto-initialize media only once authenticated
+  // Auto-initialize media only once authenticated and splash overlay is gone
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || showIntroSplash) return;
     initializeMedia().catch((err) => {
       console.warn('Initial camera/mic setup waiting for user action:', err);
     });
-  }, [initializeMedia, isAuthenticated]);
+  }, [initializeMedia, isAuthenticated, showIntroSplash]);
 
   const handleToggleCam = async () => {
     const videoTracks = localStream?.getVideoTracks() || [];
     const hasLiveVideo = videoTracks.some(t => t.readyState === 'live');
     if (!localStream || !hasLiveVideo) {
+      if (localStream && localStream.getAudioTracks().some(t => t.readyState === 'live') && matchData) {
+        setActionError(errorDiagnosis?.message || 'No camera track is active on this device.');
+        return;
+      }
       try {
         const stream = await initializeMedia();
-        if (stream) {
+        if (stream && stream.getVideoTracks().some(t => t.readyState === 'live')) {
           toggleVideo(false);
+          setActionError(null);
+        } else if (errorDiagnosis) {
+          setActionError(`${errorDiagnosis.title}: ${errorDiagnosis.solution}`);
         }
       } catch (err) {
         console.error('Failed to initialize camera:', err);
@@ -154,10 +163,17 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     const audioTracks = localStream?.getAudioTracks() || [];
     const hasLiveAudio = audioTracks.some(t => t.readyState === 'live');
     if (!localStream || !hasLiveAudio) {
+      if (localStream && localStream.getVideoTracks().some(t => t.readyState === 'live') && matchData) {
+        setActionError(errorDiagnosis?.message || 'No microphone track is active on this device.');
+        return;
+      }
       try {
         const stream = await initializeMedia();
-        if (stream) {
+        if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) {
           toggleAudio(false);
+          setActionError(null);
+        } else if (errorDiagnosis) {
+          setActionError(`${errorDiagnosis.title}: ${errorDiagnosis.solution}`);
         }
       } catch (err) {
         console.error('Failed to initialize microphone:', err);
@@ -182,35 +198,54 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
   };
 
   const handleStartVideoChat = async () => {
+    setActionError(null);
+    clearMatchError();
     const isReady = await ensureMediaReady();
     if (!isReady) {
-      alert('Camera and microphone access is required for video chat. Please allow browser permissions and try again.');
+      setActionError(
+        errorDiagnosis
+          ? `${errorDiagnosis.title}: ${errorDiagnosis.solution}`
+          : 'Camera and microphone access is required for video chat. Please allow browser permissions and try again.'
+      );
       return;
     }
     startSearch();
   };
 
   const handleNextMatch = async () => {
+    setActionError(null);
+    clearMatchError();
     const isReady = await ensureMediaReady();
     if (!isReady) {
-      alert('Camera access is required for video chat. Please allow camera permissions to continue.');
+      setActionError(
+        errorDiagnosis
+          ? `${errorDiagnosis.title}: ${errorDiagnosis.solution}`
+          : 'Camera access is required for video chat. Please allow camera permissions to continue.'
+      );
       return;
     }
     nextMatch(true);
   };
 
   const handleEndCall = () => {
+    setActionError(null);
+    clearMatchError();
     endCall();
   };
 
   const isConnected = !!matchData;
   const currentUserId = socket?.id || guestId;
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    if (isScreenSharing) {
+      await stopScreenShare();
+    }
     endCall();
     stopMedia();
     logout();
   };
+
+  const isModalOrOverlayOpen = showIntroSplash || isSettingsOpen || isGuidelinesOpen || isAboutOpen || isReportOpen;
 
   return (
     <>
@@ -236,6 +271,16 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
           isScreenSharing={isScreenSharing}
           isRemoteScreenSharing={isRemoteScreenSharing}
           isScreenShareSupported={isScreenShareSupported}
+          mirrorSelfVideo={settings.mirrorSelfVideo}
+          selectedAudioOutputId={settings.selectedAudioOutputId}
+          mediaState={mediaState}
+          mediaError={errorDiagnosis}
+          actionError={actionError || matchError}
+          onDismissActionError={() => {
+            setActionError(null);
+            clearMatchError();
+          }}
+          isModalOpen={isModalOrOverlayOpen}
           onToggleCam={handleToggleCam}
           onToggleMic={handleToggleMic}
           onStartScreenShare={startScreenShare}
@@ -289,18 +334,13 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
       <CommunityGuidelinesModal
         isOpen={isGuidelinesOpen}
         onClose={() => setIsGuidelinesOpen(false)}
+        onAgree={agreeToGuidelines}
       />
 
       {/* About & Privacy Modal */}
       <AboutPrivacyModal
         isOpen={isAboutOpen}
         onClose={() => setIsAboutOpen(false)}
-      />
-
-      {/* Login / Profile Nickname Modal */}
-      <LoginModal
-        isOpen={isLoginOpen}
-        onClose={() => setIsLoginOpen(false)}
       />
     </>
   );

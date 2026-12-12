@@ -13,14 +13,33 @@ const TOXIC_PATTERNS = [
   'fuck', 'bitch', 'cunt', 'dick', 'pussy', 'nigger', 'faggot', 'kill yourself', 'kys', 'send nudes', 'show tits'
 ];
 
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function collapseSpacedLetters(text: string): string {
+  return text.replace(/(^|[^\p{L}\p{N}])((?:\p{L}\s+){2,}\p{L})(?=[^\p{L}\p{N}]|$)/gu, (_m, prefix, seq) => {
+    return prefix + seq.replace(/\s+/g, '');
+  });
+}
+
+const COMPILED_PATTERNS = TOXIC_PATTERNS.map((word) => ({
+  word,
+  regex: new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(word.toLowerCase())}([^\\p{L}\\p{N}]|$)`, 'iu'),
+}));
+
 export function quickClientModeration(text: string): { isClean: boolean; flaggedWord?: string } {
   if (!text) return { isClean: true };
-  const lower = text.toLowerCase().replace(/[@4]/g, 'a').replace(/[3]/g, 'e').replace(/[1!]/g, 'i').replace(/[0]/g, 'o');
+  const lower = text
+    .toLowerCase()
+    .replace(/[@4]/g, 'a')
+    .replace(/[3]/g, 'e')
+    .replace(/[1!]/g, 'i')
+    .replace(/[0]/g, 'o');
+  const despaced = collapseSpacedLetters(lower);
 
-  for (const word of TOXIC_PATTERNS) {
-    const wordLower = word.toLowerCase();
-    const regex = new RegExp(`(^|\\W)${wordLower}(\\W|$)`, 'i');
-    if (regex.test(lower) || (wordLower.length >= 4 && lower.replace(/\s+/g, '').includes(wordLower))) {
+  for (const { word, regex } of COMPILED_PATTERNS) {
+    if (regex.test(lower) || regex.test(despaced)) {
       return { isClean: false, flaggedWord: word };
     }
   }

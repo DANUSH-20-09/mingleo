@@ -17,13 +17,16 @@ import {
   Info,
   PhoneOff,
   SkipForward,
-  LogOut
+  LogOut,
+  AlertCircle,
+  X
 } from 'lucide-react';
 import { VideoPlayer } from './VideoPlayer';
 import { MingleoLogo } from './MingleoLogo';
 import { SUPPORTED_LANGUAGES } from '../config/constants';
 import { SupportedLanguage, ChatMessage } from '../types';
 import { quickClientModeration } from '../utils/moderationEngine';
+import { MediaErrorDiagnosis } from '../utils/mediaStream';
 
 interface MingleoLiveRoomProps {
   localStream: MediaStream | null;
@@ -36,6 +39,13 @@ interface MingleoLiveRoomProps {
   isScreenSharing: boolean;
   isRemoteScreenSharing: boolean;
   isScreenShareSupported: boolean;
+  mirrorSelfVideo?: boolean;
+  selectedAudioOutputId?: string;
+  mediaState?: 'idle' | 'requesting' | 'ready' | 'error';
+  mediaError?: MediaErrorDiagnosis | null;
+  actionError?: string | null;
+  onDismissActionError?: () => void;
+  isModalOpen?: boolean;
   onToggleCam: () => void;
   onToggleMic: () => void;
   onStartScreenShare: () => Promise<boolean>;
@@ -84,6 +94,13 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   isScreenSharing,
   isRemoteScreenSharing,
   isScreenShareSupported,
+  mirrorSelfVideo = true,
+  selectedAudioOutputId = '',
+  mediaState = 'idle',
+  mediaError = null,
+  actionError = null,
+  onDismissActionError,
+  isModalOpen = false,
   onToggleCam,
   onToggleMic,
   onStartScreenShare,
@@ -130,13 +147,13 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
     chatScrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isConnected, isSearching, hasDisconnected]);
 
-  // Track disconnection transitions cleanly: only trigger if actively in a call and partner leaves
+  // Track disconnection transitions cleanly: only trigger if actively in a call and partner leaves while socket is online
   useEffect(() => {
     if (isConnected) {
       wasConnectedRef.current = true;
       userExitedCallRef.current = false;
       setHasDisconnected(false);
-    } else if (wasConnectedRef.current && !userExitedCallRef.current && !isSearching) {
+    } else if (wasConnectedRef.current && !userExitedCallRef.current && !isSearching && isSocketConnected) {
       setHasDisconnected(true);
       wasConnectedRef.current = false;
       if (autoReroll) {
@@ -148,35 +165,50 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
     } else {
       setHasDisconnected(false);
     }
-  }, [isConnected, isSearching, autoReroll, onNext]);
+  }, [isConnected, isSearching, isSocketConnected, autoReroll, onNext]);
 
   // Clean Exit handler: user explicitly chooses to stop call, preventing auto-reroll
   const handleExitCall = () => {
     userExitedCallRef.current = true;
     wasConnectedRef.current = false;
     setHasDisconnected(false);
+    setLocalWarning(null);
     onEndCall();
   };
 
   // Handle click on the Skip button (Esc)
   const handleSkipButtonClick = () => {
     setHasDisconnected(false);
+    setLocalWarning(null);
     onNext();
   };
 
-  // Global Keyboard shortcuts: Esc for Skip to next stranger, M for mute, V for cam
-  const shortcutHandlersRef = useRef({ handleSkipButtonClick, onToggleMic, onToggleCam });
-  shortcutHandlersRef.current = { handleSkipButtonClick, onToggleMic, onToggleCam };
+  // Global Keyboard shortcuts: Esc for Skip to next stranger, M for mute, V for cam (disabled while modals/splash are open)
+  const shortcutHandlersRef = useRef({ handleSkipButtonClick, onToggleMic, onToggleCam, isModalOpen, isLangOpen });
+  shortcutHandlersRef.current = { handleSkipButtonClick, onToggleMic, onToggleCam, isModalOpen, isLangOpen };
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.key === 'Escape' && shortcutHandlersRef.current.isLangOpen) {
+        setIsLangOpen(false);
+        return;
+      }
+      if (shortcutHandlersRef.current.isModalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
       if (e.key === 'Escape') {
         e.preventDefault();
         shortcutHandlersRef.current.handleSkipButtonClick();
-      } else if (e.key === 'm' || e.key === 'M') {
+      } else if ((e.key === 'm' || e.key === 'M') && !(target instanceof HTMLButtonElement)) {
         shortcutHandlersRef.current.onToggleMic();
-      } else if (e.key === 'v' || e.key === 'V') {
+      } else if ((e.key === 'v' || e.key === 'V') && !(target instanceof HTMLButtonElement)) {
         shortcutHandlersRef.current.onToggleCam();
       }
     };
@@ -220,7 +252,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
 
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim()) return;
+    if (!isConnected || !inputText.trim()) return;
 
     onSendMessage(inputText);
     setInputText('');
@@ -232,7 +264,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   const handleScreenShareToggle = async () => {
     if (isScreenSharing) {
       await onStopScreenShare();
-    } else {
+    } else if (isConnected) {
       await onStartScreenShare();
     }
   };
@@ -241,6 +273,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   const handleInsertIcebreaker = () => {
     const randomTopic = ICEBREAKERS[Math.floor(Math.random() * ICEBREAKERS.length)];
     setInputText(randomTopic);
+    setLocalWarning(null);
     inputRef.current?.focus();
   };
 
@@ -258,31 +291,31 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
       <div className="absolute bottom-10 right-1/4 w-[450px] h-[450px] rounded-full bg-purple-600/10 blur-[140px] pointer-events-none -z-10" />
 
       {/* Modern Top Header with Mingleo Branding & Language Selector */}
-      <header className="w-full px-4 sm:px-6 py-3 flex items-center justify-between border-b border-slate-800/80 bg-[#0c1122]/90 backdrop-blur-md sticky top-0 z-40">
+      <header className="w-full px-3 sm:px-6 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 bg-[#0c1122]/90 backdrop-blur-md sticky top-0 z-40">
         {/* Left: Brand Logo & Real-Time Strangers Online Counter */}
-        <div className="flex items-center gap-2.5 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <MingleoLogo size="md" />
           {isSocketConnected ? (
             <div
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold text-xs shadow-sm"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-bold text-xs shadow-sm whitespace-nowrap shrink-0"
               title={`Live Network Status: ${onlineCount} online, ${activeChattingCount} chatting, ${inQueueCount} in queue`}
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
               <span className="font-mono text-emerald-300 font-black tracking-tight text-xs sm:text-sm">
                 {onlineCount}
               </span>
-              <span className="text-[11px] text-emerald-200/90 font-semibold hidden xs:inline sm:inline">
+              <span className="text-[11px] text-emerald-200/90 font-semibold hidden sm:inline whitespace-nowrap">
                 {onlineCount === 1 ? 'Stranger Online' : 'Strangers Online'}
               </span>
               {activeChattingCount > 0 && (
-                <span className="text-[10px] text-cyan-300 font-medium ml-1 hidden md:inline px-1.5 py-0.5 rounded-full bg-cyan-950/60 border border-cyan-800/50">
+                <span className="text-[10px] text-cyan-300 font-medium ml-1 hidden lg:inline px-1.5 py-0.5 rounded-full bg-cyan-950/60 border border-cyan-800/50 whitespace-nowrap">
                   {activeChattingCount} chatting
                 </span>
               )}
             </div>
           ) : (
             <div
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-xs shadow-sm"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-300 font-bold text-xs shadow-sm whitespace-nowrap shrink-0"
               title="Connecting to matchmaking network..."
             >
               <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
@@ -292,41 +325,46 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
         </div>
 
         {/* Right: Language Selector Dropdown & Quick Modals */}
-        <div className="flex items-center gap-2 sm:gap-2.5">
-          {/* Safety / Guidelines Button */}
+        <div className="flex items-center gap-1.5 sm:gap-2 w-full sm:w-auto justify-end flex-wrap">
+          {/* Safety / Guidelines Button (icon on mobile, label on sm+) */}
           {onOpenGuidelines && (
             <button
+              type="button"
               onClick={onOpenGuidelines}
-              className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-emerald-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all"
+              className="flex items-center gap-1.5 p-1.5 sm:px-2.5 sm:py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-emerald-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all shrink-0"
               title="Community Safety Guidelines"
+              aria-label="Community Safety Guidelines"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Safety</span>
+              <span className="hidden sm:inline">Safety</span>
             </button>
           )}
 
-          {/* About / Privacy Button */}
+          {/* About / Privacy Button (icon on small viewports, label on md+) */}
           {onOpenAbout && (
             <button
+              type="button"
               onClick={onOpenAbout}
-              className="hidden md:flex items-center gap-1.5 px-3 py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-blue-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all"
+              className="flex items-center gap-1.5 p-1.5 md:px-2.5 md:py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-blue-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all shrink-0"
               title="About Mingleo & Privacy"
+              aria-label="About Mingleo & Privacy"
             >
               <Info className="w-3.5 h-3.5 text-blue-400" />
-              <span>About</span>
+              <span className="hidden md:inline">About</span>
             </button>
           )}
 
           {/* Language Selector Dropdown */}
           <div className="relative" ref={langDropdownRef}>
             <button
+              type="button"
               onClick={() => setIsLangOpen(!isLangOpen)}
-              className="flex items-center gap-2 px-3.5 py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-cyan-500/60 rounded-full text-xs font-semibold text-slate-200 shadow-sm transition-all"
+              className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-cyan-500/60 rounded-full text-xs font-semibold text-slate-200 shadow-sm transition-all max-w-[140px] sm:max-w-none whitespace-nowrap"
               title="Select Matchmaking Language"
             >
-              <Globe className="w-3.5 h-3.5 text-cyan-400" />
-              <span>{currentLangObj.name} ({currentLangObj.nativeName})</span>
-              <ChevronDown className="w-3 h-3 text-slate-400 ml-0.5" />
+              <Globe className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="truncate">{currentLangObj.name} <span className="hidden lg:inline">({currentLangObj.nativeName})</span></span>
+              <ChevronDown className="w-3 h-3 text-slate-400 ml-0.5 shrink-0" />
             </button>
 
             {isLangOpen && (
@@ -337,6 +375,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                 {SUPPORTED_LANGUAGES.map((lang) => (
                   <button
                     key={lang.code}
+                    type="button"
                     onClick={() => handleLanguageChange(lang.code)}
                     className={`w-full px-3.5 py-2 text-xs text-left flex items-center justify-between hover:bg-slate-800/80 transition-colors ${
                       selectedLanguage === lang.code ? 'font-bold text-cyan-300 bg-cyan-950/40' : 'text-slate-300'
@@ -353,8 +392,10 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
           {/* Settings Button */}
           {onOpenSettings && (
             <button
+              type="button"
               onClick={onOpenSettings}
-              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-cyan-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all flex items-center gap-1.5"
+              aria-label="Audio, Video and Safety Settings"
+              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-cyan-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all flex items-center gap-1.5 shrink-0"
               title="Audio, Video & Safety Settings"
             >
               <Settings className="w-3.5 h-3.5 text-cyan-400" />
@@ -365,8 +406,10 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
           {/* Account / Sign Out Button */}
           {onLogout && (
             <button
+              type="button"
               onClick={onLogout}
-              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#131b30] hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/50 rounded-full text-xs font-semibold text-slate-300 hover:text-rose-200 shadow-sm transition-all flex items-center gap-1.5"
+              aria-label={authLabel ? `Signed in as ${authLabel} — Sign Out` : 'Sign Out'}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-[#131b30] hover:bg-rose-950/60 border border-slate-700 hover:border-rose-500/50 rounded-full text-xs font-semibold text-slate-300 hover:text-rose-200 shadow-sm transition-all flex items-center gap-1.5 shrink-0"
               title={authLabel ? `Signed in as ${authLabel} — Sign Out` : 'Sign Out'}
             >
               <LogOut className="w-3.5 h-3.5 text-rose-400" />
@@ -398,6 +441,23 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
         </div>
       )}
 
+      {actionError && (
+        <div className="w-full bg-rose-950/90 border-b border-rose-500/40 text-rose-100 px-4 py-2 text-xs font-medium flex items-center justify-center gap-2.5 shadow-md">
+          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{actionError}</span>
+          {onDismissActionError && (
+            <button
+              type="button"
+              onClick={onDismissActionError}
+              aria-label="Dismiss alert"
+              className="p-0.5 rounded hover:bg-rose-800/60 text-rose-300 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Main Video & Chat Workspace */}
       <main className="flex-1 p-3 sm:p-4 md:p-5 flex flex-col lg:flex-row gap-4 max-w-[1700px] w-full mx-auto">
         {/* ================= LEFT MAIN AREA: BIG VIDEO LENGTH & BOTTOM ACTION BAR ================= */}
@@ -412,6 +472,8 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                   label=""
                   isRemoteMuted={isRemoteAudioMuted}
                   isVideoOff={isRemoteVideoDisabled}
+                  isScreenShare={isRemoteScreenSharing}
+                  audioOutputId={selectedAudioOutputId}
                   muteVideoElement={false}
                   className="w-full h-full object-cover"
                 />
@@ -432,6 +494,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                     </p>
                   </div>
                   <button
+                    type="button"
                     onClick={handleExitCall}
                     className="px-4 py-1.5 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors shadow-sm"
                   >
@@ -439,18 +502,19 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                   </button>
                 </div>
               ) : (
-                <div
+                <button
+                  type="button"
                   onClick={onStartChat}
                   className="w-full h-full flex flex-col items-center justify-center text-center p-6 cursor-pointer hover:bg-slate-900/60 transition-colors group"
                 >
                   <div className="w-14 h-14 rounded-full bg-gradient-to-tr from-cyan-500/20 to-purple-500/20 border border-cyan-500/40 text-cyan-300 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform shadow-lg shadow-cyan-500/10">
                     <Sparkles className="w-7 h-7" />
                   </div>
-                  <p className="text-base font-bold text-white">Click to Connect with a Stranger</p>
-                  <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                  <span className="text-base font-bold text-white">Click to Connect with a Stranger</span>
+                  <span className="text-xs text-slate-400 mt-1 max-w-sm">
                     Match exclusively with {currentLangObj.name} speakers worldwide
-                  </p>
-                </div>
+                  </span>
+                </button>
               )}
 
               {/* Watermark at Bottom-Left: mingleo.com */}
@@ -464,6 +528,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               {/* Top-Right: Report/Block button */}
               {isConnected && (
                 <button
+                  type="button"
                   onClick={onOpenReport}
                   className="absolute top-3 right-3 z-20 px-3 py-1 rounded-full bg-black/60 hover:bg-rose-900/80 border border-white/20 text-white text-[11px] font-semibold shadow-md transition-colors backdrop-blur-md"
                 >
@@ -480,6 +545,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                     stream={screenStream}
                     label="Your Shared Screen"
                     isLocal={true}
+                    isScreenShare={true}
                     muteVideoElement={true}
                     className="w-full h-full object-contain bg-slate-950"
                   />
@@ -494,21 +560,32 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                   isLocal={true}
                   isMuted={isAudioMuted}
                   isVideoOff={isVideoDisabled}
-                  isMirrored={true}
+                  isMirrored={mirrorSelfVideo}
                   label=""
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <div
+                <button
+                  type="button"
                   onClick={() => onToggleCam()}
                   className="w-full h-full flex flex-col items-center justify-center text-center p-6 cursor-pointer hover:bg-slate-900/60 transition-colors group"
                 >
                   <div className="w-14 h-14 rounded-full bg-slate-800/80 border border-slate-700 text-slate-400 flex items-center justify-center mb-3 group-hover:scale-110 transition-transform">
                     <Camera className="w-7 h-7" />
                   </div>
-                  <p className="text-sm font-bold text-white">Enable Camera</p>
-                  <p className="text-xs text-slate-400 mt-1">Local camera preview will show here</p>
-                </div>
+                  <span className="text-sm font-bold text-white">
+                    {mediaState === 'requesting'
+                      ? 'Requesting Camera Access...'
+                      : mediaError
+                      ? mediaError.title
+                      : 'Enable Camera'}
+                  </span>
+                  <span className="text-xs text-slate-400 mt-1 max-w-xs">
+                    {mediaError
+                      ? `${mediaError.solution} Tap here to retry.`
+                      : 'Local camera preview will show here'}
+                  </span>
+                </button>
               )}
 
               {/* Watermark at Bottom-Left: You */}
@@ -527,8 +604,10 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             <div className="flex items-center gap-2">
               {/* Exit Button: Cleanly stops/exits the video call and returns to lobby */}
               <button
+                type="button"
+                disabled={!isConnected && !isSearching}
                 onClick={handleExitCall}
-                className="px-3.5 sm:px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 hover:text-rose-100 border border-rose-500/40 hover:border-rose-400/60 shadow-md active:scale-95 transition-all cursor-pointer"
+                className="px-3.5 sm:px-4 py-2.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1.5 sm:gap-2 bg-rose-500/15 hover:bg-rose-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-rose-300 hover:text-rose-100 border border-rose-500/40 hover:border-rose-400/60 shadow-md active:scale-95 transition-all cursor-pointer"
                 title="Stop and Exit the Video Call"
               >
                 <PhoneOff className="w-4 h-4 text-rose-400" />
@@ -537,6 +616,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
 
               {/* The Prominent Orange Skip Action Button (Keyboard shortcut: Esc) */}
               <button
+                type="button"
                 onClick={handleSkipButtonClick}
                 className={`px-4 sm:px-6 py-2.5 rounded-xl font-black text-xs sm:text-sm flex items-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer select-none ${
                   isSearching
@@ -557,6 +637,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             <div className="flex items-center gap-2 sm:gap-2.5">
               {/* Mic Toggle Button (Fixed mute/unmute state with visual feedback) */}
               <button
+                type="button"
                 onClick={() => onToggleMic()}
                 className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all ${
                   isAudioMuted
@@ -571,6 +652,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
 
               {/* Cam Toggle Button */}
               <button
+                type="button"
                 onClick={() => onToggleCam()}
                 className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all ${
                   isVideoDisabled
@@ -586,13 +668,15 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               {/* Screen Share Button */}
               {isScreenShareSupported && (
                 <button
+                  type="button"
+                  disabled={!isConnected && !isScreenSharing}
                   onClick={handleScreenShareToggle}
-                  className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all ${
+                  className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     isScreenSharing
                       ? 'bg-blue-600 border-blue-500 text-white shadow-md shadow-blue-500/30'
                       : 'bg-[#131b30] hover:bg-[#1a2542] border-slate-700 text-slate-200'
                   }`}
-                  title={isScreenSharing ? 'Stop Screen Sharing' : 'Share Screen, Window or Tab'}
+                  title={isScreenSharing ? 'Stop Screen Sharing' : isConnected ? 'Share Screen, Window or Tab' : 'Connect to a stranger to share your screen'}
                 >
                   <Monitor className="w-4 h-4 text-indigo-400" />
                   <span className="hidden sm:inline">{isScreenSharing ? 'Sharing' : 'Screen Share'}</span>
@@ -601,9 +685,11 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
 
               {/* Icebreaker Topic Generator Button */}
               <button
+                type="button"
+                disabled={!isConnected}
                 onClick={handleInsertIcebreaker}
-                className="px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm"
-                title="Insert a fun icebreaker question"
+                className="px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm"
+                title={isConnected ? 'Insert a fun icebreaker question' : 'Connect with a stranger to use Icebreaker'}
               >
                 <Dice5 className="w-4 h-4 text-amber-400" />
                 <span className="hidden md:inline">Icebreaker 🎲</span>
@@ -632,10 +718,16 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             {/* System Greeting */}
             <div className="p-2.5 rounded-xl bg-[#0e1628]/80 border border-slate-800/80 text-[11px] space-y-1 text-slate-400">
               <p className="font-semibold text-slate-200">
-                You're now chatting with a random stranger!
+                {isConnected
+                  ? "You're now chatting with a random stranger!"
+                  : isSearching
+                  ? 'Looking for a stranger in your language...'
+                  : 'Ready to meet someone new!'}
               </p>
               <p>
-                Strict matching in {currentLangObj.name}. Say hello or use the Break the Ice button below.
+                {isConnected
+                  ? `Strict matching in ${currentLangObj.name}. Say hello or use the Icebreaker button below.`
+                  : `Strict matching in ${currentLangObj.name}. Click "New Chat" or the Stranger panel to start.`}
               </p>
             </div>
 
@@ -644,7 +736,8 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               <div className="p-2 rounded-xl bg-cyan-950/30 border border-cyan-800/40 text-[11px] text-cyan-300 flex items-center justify-between">
                 <span>Looking for someone who speaks {currentLangObj.name}...</span>
                 <button
-                  onClick={onEndCall}
+                  type="button"
+                  onClick={handleExitCall}
                   className="text-rose-400 hover:underline font-bold"
                 >
                   Cancel
@@ -727,16 +820,17 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               ref={inputRef}
               type="text"
               value={inputText}
+              disabled={!isConnected}
               onChange={handleInputChange}
-              placeholder="Type a message..."
+              placeholder={isConnected ? 'Type a message...' : 'Connect with a stranger to chat...'}
               maxLength={300}
-              className="flex-1 px-3 py-2 text-xs text-white placeholder-slate-500 bg-[#12192c] border border-slate-700/80 rounded-xl focus:outline-none focus:border-cyan-400 transition-colors"
+              className="flex-1 px-3 py-2 text-xs text-white placeholder-slate-500 bg-[#12192c] border border-slate-700/80 rounded-xl focus:outline-none focus:border-cyan-400 transition-colors disabled:opacity-50"
             />
 
             {/* Send Button */}
             <button
               type="submit"
-              disabled={!inputText.trim()}
+              disabled={!isConnected || !inputText.trim()}
               className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-blue-600/30 shrink-0"
             >
               Send

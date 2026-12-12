@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { ShieldAlert, X, Ban } from 'lucide-react';
 import { REPORT_CATEGORIES } from '../config/constants';
 
@@ -18,17 +18,38 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string>('harassment');
   const [details, setDetails] = useState<string>('');
 
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedCategory('harassment');
+    setDetails('');
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSubmitReport(selectedCategory, details);
-    onClose();
+    onSubmitReport(selectedCategory, details.trim() || undefined);
+    setSelectedCategory('harassment');
+    setDetails('');
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md">
-      <div className="w-full max-w-md glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200">
+    <div
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Report and Block Stranger"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md"
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-md glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-5 animate-in fade-in zoom-in-95 duration-200"
+      >
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
@@ -41,6 +62,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
           </div>
           <button
+            type="button"
+            aria-label="Close report modal"
             onClick={onClose}
             className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
           >
