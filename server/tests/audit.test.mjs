@@ -273,6 +273,67 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(statusRes.status, 200);
     const statusJson = await statusRes.json();
     assert.equal(statusJson.persistence, 'memory');
+    assert.equal(statusJson.emailTransport, 'test_capture');
+
+    // Forgot Password & Reset Password via 6-digit OTP (TC010)
+    const forgotRes = await fetch(`${BASE_URL}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev' }),
+    });
+    assert.equal(forgotRes.status, 200);
+    const captureReset = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
+    const resetOtpMail = await captureReset.json();
+    assert.match(resetOtpMail.otp, /^\d{6}$/);
+
+    const badResetRes = await fetch(`${BASE_URL}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'tester@mingleo.dev',
+        otp: resetOtpMail.otp === '999999' ? '888888' : '999999',
+        newPassword: 'UpdatedPassword123!',
+      }),
+    });
+    assert.equal(badResetRes.status, 400);
+
+    const resetRes = await fetch(`${BASE_URL}/api/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'tester@mingleo.dev',
+        otp: resetOtpMail.otp,
+        newPassword: 'UpdatedPassword123!',
+      }),
+    });
+    assert.equal(resetRes.status, 200);
+
+    const oldPassLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', password: 'Password123!' }),
+    });
+    assert.equal(oldPassLogin.status, 401);
+
+    const newPassLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', password: 'UpdatedPassword123!' }),
+    });
+    assert.equal(newPassLogin.status, 200);
+
+    // Legacy link token clean rejection & display name sanitization (TC011, TC046)
+    const legacyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', token: 'legacy_non_otp_token_xyz' }),
+    });
+    assert.equal(legacyRes.status, 400);
+    const legacyJson = await legacyRes.json();
+    assert.match(legacyJson.error, /replaced by 6-digit OTP verification/i);
+
+    const xssSignup = await signupVerifyAndLogin('<Bob>', 'sanitized@mingleo.dev', 'Password123!');
+    assert.equal(xssSignup.user.name, 'Bob');
 
     const unauthUsers = await fetch(`${BASE_URL}/api/auth/users`);
     assert.equal(unauthUsers.status, 403);
@@ -282,13 +343,78 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     });
     assert.equal(adminUsers.status, 200);
     const usersJson = await adminUsers.json();
-    assert.equal(usersJson.count, 1);
-    assert.equal(usersJson.users[0].email, 'tester@mingleo.dev');
-    assert.equal(usersJson.users[0].emailVerified, true);
+    assert.equal(usersJson.count, 2);
+    assert.equal(usersJson.users.find(u => u.email === 'tester@mingleo.dev')?.emailVerified, true);
     assert.equal(usersJson.users[0].passwordHash, undefined);
   });
 
-  test('Socket.IO rejects unauthenticated connections and supports verified strict matching, relay & skip', async () => {
+  test('Security: Strict CORS allowlist, trust-proxy per-IP rate limiting & OTP expiration TTL', async () => {
+    const evilCors = await fetch(`${BASE_URL}/api/auth/config`, {
+      headers: { Origin: 'https://evil-attacker.example' },
+    });
+    assert.equal(evilCors.headers.get('access-control-allow-origin'), null);
+
+    const goodCors = await fetch(`${BASE_URL}/api/auth/config`, {
+      headers: { Origin: 'https://mingleo.netlify.app' },
+    });
+    assert.equal(goodCors.headers.get('access-control-allow-origin'), 'https://mingleo.netlify.app');
+    assert.equal(goodCors.headers.get('access-control-allow-credentials'), 'true');
+
+    // Burst 31 requests from IP A -> 429; IP B must stay unaffected (trust proxy works)
+    let hit429 = false;
+    for (let i = 0; i < 32; i++) {
+      const r = await fetch(`${BASE_URL}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.99' },
+        body: JSON.stringify({ email: 'nobody@mingleo.dev', password: 'wrong' }),
+      });
+      if (r.status === 429) hit429 = true;
+    }
+    assert.equal(hit429, true, 'Forwarded attacker IP should trigger 429');
+
+    const otherIpRes = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.100' },
+      body: JSON.stringify({ email: 'nobody@mingleo.dev', password: 'wrong' }),
+    });
+    assert.equal(otherIpRes.status, 401, 'Independent user IP must not be rate-limited by attacker IP');
+
+    // Isolated short-TTL server verifies real OTP expiry enforcement (TC011)
+    const ttlPort = 5111;
+    const ttlUrl = `http://127.0.0.1:${ttlPort}`;
+    const ttlProc = spawn('node', ['dist/index.js'], {
+      cwd: serverDir,
+      env: {
+        ...process.env,
+        PORT: String(ttlPort),
+        MINGLEO_TEST_EMAIL_CAPTURE: '1',
+        MINGLEO_TEST_OTP_TTL_MS: '120',
+      },
+      stdio: 'ignore',
+    });
+    try {
+      await waitForServer(ttlUrl);
+      await fetch(`${ttlUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Expiry Test', email: 'expiry@mingleo.dev', password: 'Password123!' }),
+      });
+      const mail = await fetch(`${ttlUrl}/api/auth/_test-last-verification?email=expiry@mingleo.dev`).then(r => r.json());
+      await new Promise(r => setTimeout(r, 200));
+      const expiredVerify = await fetch(`${ttlUrl}/api/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'expiry@mingleo.dev', otp: mail.otp, purpose: 'verify' }),
+      });
+      assert.equal(expiredVerify.status, 400);
+      const expJson = await expiredVerify.json();
+      assert.match(expJson.error, /expired/i);
+    } finally {
+      ttlProc.kill('SIGTERM');
+    }
+  });
+
+  test('Socket.IO rejects unauthenticated connections and supports verified strict matching, relay, transient reconnect & skip', async () => {
     const unauthSock = io(BASE_URL, { transports: ['websocket'], reconnection: false });
     const unauthErr = await new Promise(resolve => {
       unauthSock.on('connect_error', err => resolve(err));
@@ -353,6 +479,24 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
       sockA.emit('chat_message', { roomId: matchA.roomId, text: 'I will kill you' });
       const warn = await warnPromise;
       assert.equal(warn.strikeCount, 1);
+
+      // Transient network drop & reconnect grace window restores room + chat continuity (TC021/TC040)
+      const partnerReconnectingP = new Promise(r => sockC.once('partner_reconnecting', r));
+      const partnerReconnectedP = new Promise(r => sockC.once('partner_reconnected', r));
+      const restoredA = new Promise(r => sockA.once('room_restored', r));
+      sockA.once('connect', () => {
+        sockA.emit('register', { guestId: 'gA', username: 'A', language: 'telugu' });
+      });
+      sockA.io.engine.close();
+      await partnerReconnectingP;
+      const [restoredPayload, reconnectedPayload] = await Promise.all([restoredA, partnerReconnectedP]);
+      assert.equal(restoredPayload.roomId, matchA.roomId);
+      assert.equal(reconnectedPayload.roomId, matchA.roomId);
+
+      const postReconnectChat = new Promise(r => sockC.once('chat_message', r));
+      sockA.emit('chat_message', { roomId: matchA.roomId, text: 'Back after transient drop!' });
+      const reMsg = await postReconnectChat;
+      assert.equal(reMsg.text, 'Back after transient drop!');
 
       // Next/Skip cleanly notifies partner
       const discPromise = new Promise(r => sockC.once('partner_disconnected', r));

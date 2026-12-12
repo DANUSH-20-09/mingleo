@@ -7,9 +7,23 @@ export const APP_TAGLINE = 'Random Video Chat • One click. A new connection.';
 /**
  * Resolves the backend base URL cleanly for both local dev/preview and production.
  */
+export function validateServerUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
 export function resolveApiBaseUrl(): string {
   if (typeof window === 'undefined') return '';
-  const stored = localStorage.getItem('vibeconnect_server_url') || '';
+  const stored = validateServerUrl(localStorage.getItem('vibeconnect_server_url') || '');
   if (stored) return stored;
 
   const isLocal =

@@ -27,6 +27,7 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     username: _username,
     setUsername: _setUsername,
     isSearching,
+    isPartnerReconnecting,
     matchData,
     startSearch,
     cancelSearch: _cancelSearch,
@@ -76,6 +77,7 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     matchData,
     videoQuality: settings.videoQuality,
     enableDiagnostics: false,
+    onScreenShareError: (msg) => setActionError(msg),
   });
 
   // Entry intro animation state
@@ -139,17 +141,17 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     const videoTracks = localStream?.getVideoTracks() || [];
     const hasLiveVideo = videoTracks.some(t => t.readyState === 'live');
     if (!localStream || !hasLiveVideo) {
-      if (localStream && localStream.getAudioTracks().some(t => t.readyState === 'live') && matchData) {
-        setActionError(errorDiagnosis?.message || 'No camera track is active on this device.');
-        return;
-      }
       try {
         const stream = await initializeMedia();
         if (stream && stream.getVideoTracks().some(t => t.readyState === 'live')) {
           toggleVideo(false);
           setActionError(null);
-        } else if (errorDiagnosis) {
-          setActionError(`${errorDiagnosis.title}: ${errorDiagnosis.solution}`);
+        } else {
+          setActionError(
+            errorDiagnosis
+              ? `${errorDiagnosis.title}: ${errorDiagnosis.solution}`
+              : 'Camera permission is blocked or no camera was detected. Allow camera access in browser settings to enable video.'
+          );
         }
       } catch (err) {
         console.error('Failed to initialize camera:', err);
@@ -163,17 +165,17 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     const audioTracks = localStream?.getAudioTracks() || [];
     const hasLiveAudio = audioTracks.some(t => t.readyState === 'live');
     if (!localStream || !hasLiveAudio) {
-      if (localStream && localStream.getVideoTracks().some(t => t.readyState === 'live') && matchData) {
-        setActionError(errorDiagnosis?.message || 'No microphone track is active on this device.');
-        return;
-      }
       try {
         const stream = await initializeMedia();
         if (stream && stream.getAudioTracks().some(t => t.readyState === 'live')) {
           toggleAudio(false);
           setActionError(null);
-        } else if (errorDiagnosis) {
-          setActionError(`${errorDiagnosis.title}: ${errorDiagnosis.solution}`);
+        } else {
+          setActionError(
+            errorDiagnosis
+              ? `${errorDiagnosis.title}: ${errorDiagnosis.solution}`
+              : 'Microphone permission is blocked or no microphone was detected. Allow microphone access in browser settings to speak.'
+          );
         }
       } catch (err) {
         console.error('Failed to initialize microphone:', err);
@@ -183,7 +185,7 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
     toggleAudio();
   };
 
-  const ensureMediaReady = async (): Promise<boolean> => {
+  const ensureMediaNotice = async (): Promise<void> => {
     let stream = localStream;
     const hasLiveVideo = stream?.getVideoTracks().some(t => t.readyState === 'live');
     const hasLiveAudio = stream?.getAudioTracks().some(t => t.readyState === 'live');
@@ -194,36 +196,32 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
         console.error('Error initializing camera/mic:', err);
       }
     }
-    return !!stream && stream.getVideoTracks().some(t => t.readyState === 'live');
+    const videoOk = !!stream && stream.getVideoTracks().some(t => t.readyState === 'live');
+    const audioOk = !!stream && stream.getAudioTracks().some(t => t.readyState === 'live');
+    if (!videoOk && !audioOk) {
+      setActionError(
+        errorDiagnosis
+          ? `${errorDiagnosis.title} — matching in text chat only. ${errorDiagnosis.solution}`
+          : 'Camera & microphone unavailable — matching in text chat only. Grant permissions anytime to enable video/audio.'
+      );
+    } else if (!videoOk) {
+      setActionError('Camera unavailable — connecting with voice & text chat.');
+    } else if (!audioOk) {
+      setActionError('Microphone unavailable — connecting with video & text chat.');
+    }
   };
 
   const handleStartVideoChat = async () => {
     setActionError(null);
     clearMatchError();
-    const isReady = await ensureMediaReady();
-    if (!isReady) {
-      setActionError(
-        errorDiagnosis
-          ? `${errorDiagnosis.title}: ${errorDiagnosis.solution}`
-          : 'Camera and microphone access is required for video chat. Please allow browser permissions and try again.'
-      );
-      return;
-    }
+    await ensureMediaNotice();
     startSearch();
   };
 
   const handleNextMatch = async () => {
     setActionError(null);
     clearMatchError();
-    const isReady = await ensureMediaReady();
-    if (!isReady) {
-      setActionError(
-        errorDiagnosis
-          ? `${errorDiagnosis.title}: ${errorDiagnosis.solution}`
-          : 'Camera access is required for video chat. Please allow camera permissions to continue.'
-      );
-      return;
-    }
+    await ensureMediaNotice();
     nextMatch(true);
   };
 
@@ -298,6 +296,7 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
           onOpenGuidelines={() => setIsGuidelinesOpen(true)}
           onOpenAbout={() => setIsAboutOpen(true)}
           isSocketConnected={isSocketConnected}
+          isPartnerReconnecting={isPartnerReconnecting}
           onlineCount={onlineCount}
           activeChattingCount={activeChattingCount}
           inQueueCount={inQueueCount}

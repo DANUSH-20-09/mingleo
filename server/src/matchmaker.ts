@@ -14,6 +14,20 @@ export class Matchmaker {
   private io: Server;
   // STRICT QUEUES: Map of language -> array of waiting users
   private languageQueues: Map<SupportedLanguage, QueueEntry[]> = new Map();
+  private pendingReconnects: Map<
+    string,
+    {
+      oldSocketId: string;
+      guestId: string;
+      authUserId?: string;
+      roomId: string;
+      partnerSocketId: string;
+      isInitiator: boolean;
+      language: SupportedLanguage;
+      peerName: string;
+      timer: NodeJS.Timeout;
+    }
+  > = new Map();
   private processingInterval: NodeJS.Timeout | null = null;
   private onCountUpdate?: () => void;
 
@@ -108,15 +122,126 @@ export class Matchmaker {
     }
   }
 
-  public handleDisconnect(socketId: string): void {
+  private buildReconnectKey(guestId?: string, authUserId?: string): string {
+    return `${authUserId || ''}:${guestId || ''}`;
+  }
+
+  public clearPendingReconnect(guestId?: string, authUserId?: string): void {
+    const key = this.buildReconnectKey(guestId, authUserId);
+    const pending = this.pendingReconnects.get(key);
+    if (pending) {
+      clearTimeout(pending.timer);
+      this.pendingReconnects.delete(key);
+    }
+  }
+
+  public tryRestoreRoom(socket: Socket, guestId?: string): boolean {
+    const authUserId = socket.data?.authUser?.id;
+    const key = this.buildReconnectKey(guestId, authUserId);
+    const pending = this.pendingReconnects.get(key);
+    if (!pending) return false;
+
+    clearTimeout(pending.timer);
+    this.pendingReconnects.delete(key);
+
+    const room = store.getRoom(pending.roomId);
+    const partnerSocket = this.io.sockets.sockets.get(pending.partnerSocketId);
+    const partnerSession = store.getSession(pending.partnerSocketId);
+
+    if (!room || !partnerSocket || !partnerSocket.connected || !partnerSession) {
+      store.removeSession(pending.oldSocketId);
+      return false;
+    }
+
+    if (room.peerA === pending.oldSocketId) {
+      room.peerA = socket.id;
+    } else if (room.peerB === pending.oldSocketId) {
+      room.peerB = socket.id;
+    }
+
+    partnerSession.partnerSocketId = socket.id;
+    const restoredSession = store.getSession(socket.id);
+    if (restoredSession) {
+      restoredSession.currentRoomId = room.roomId;
+      restoredSession.partnerSocketId = pending.partnerSocketId;
+      restoredSession.state = 'in_call';
+      restoredSession.language = room.language as SupportedLanguage;
+    }
+    store.removeSession(pending.oldSocketId);
+
+    console.log(`[Matchmaker] Restored room ${room.roomId} for reconnected peer ${socket.id}`);
+    socket.emit('room_restored', {
+      roomId: room.roomId,
+      peerSocketId: pending.partnerSocketId,
+      peerName: pending.peerName,
+      isInitiator: pending.isInitiator,
+      language: room.language,
+    });
+    partnerSocket.emit('partner_reconnected', {
+      roomId: room.roomId,
+      peerSocketId: socket.id,
+    });
+
+    if (this.onCountUpdate) {
+      this.onCountUpdate();
+    }
+    return true;
+  }
+
+  public handleDisconnect(socketId: string, reason?: string, authUserId?: string): void {
     this.dequeueUser(socketId);
     const session = store.getSession(socketId);
+    const isTransientDrop =
+      !!reason && reason !== 'client namespace disconnect' && reason !== 'server namespace disconnect';
+
     if (session && session.currentRoomId) {
-      const room = store.removeRoom(session.currentRoomId);
-      if (room) {
+      const room = store.getRoom(session.currentRoomId);
+      if (room && isTransientDrop && session.guestId) {
         const otherSocketId = room.peerA === socketId ? room.peerB : room.peerA;
+        const partnerSocket = this.io.sockets.sockets.get(otherSocketId);
+        const partnerSession = store.getSession(otherSocketId);
+        if (partnerSocket && partnerSocket.connected) {
+          const key = this.buildReconnectKey(session.guestId, authUserId);
+          this.clearPendingReconnect(session.guestId, authUserId);
+
+          partnerSocket.emit('partner_reconnecting', { roomId: room.roomId });
+
+          const timer = setTimeout(() => {
+            this.pendingReconnects.delete(key);
+            const activeRoom = store.removeRoom(room.roomId);
+            if (activeRoom) {
+              this.io.to(otherSocketId).emit('partner_disconnected', {
+                roomId: activeRoom.roomId,
+                reason: 'Partner connection timed out',
+              });
+            }
+            store.removeSession(socketId);
+            if (this.onCountUpdate) {
+              this.onCountUpdate();
+            }
+          }, 6000);
+          timer.unref?.();
+
+          this.pendingReconnects.set(key, {
+            oldSocketId: socketId,
+            guestId: session.guestId,
+            authUserId,
+            roomId: room.roomId,
+            partnerSocketId: otherSocketId,
+            isInitiator: room.peerA === socketId,
+            language: room.language as SupportedLanguage,
+            peerName: partnerSession?.username || 'Stranger',
+            timer,
+          });
+          return;
+        }
+      }
+
+      const removedRoom = store.removeRoom(session.currentRoomId);
+      if (removedRoom) {
+        const otherSocketId = removedRoom.peerA === socketId ? removedRoom.peerB : removedRoom.peerA;
         this.io.to(otherSocketId).emit('partner_disconnected', {
-          roomId: room.roomId,
+          roomId: removedRoom.roomId,
           reason: 'Partner left the session'
         });
       }

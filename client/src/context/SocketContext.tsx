@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useEffect, useState, useRef, useCallback, useMemo } from 'react';
 import { io, Socket } from 'socket.io-client';
 import { SupportedLanguage, ChatMessage, ModerationWarning } from '../types';
-import { setDynamicIceServers } from '../config/constants';
+import { setDynamicIceServers, validateServerUrl } from '../config/constants';
 import { useAuth } from './AuthContext';
 import { useSafety } from './SafetyContext';
 import { SoundEffects } from '../utils/soundEffects';
@@ -23,6 +23,7 @@ interface SocketContextType {
   selectedLanguage: SupportedLanguage;
   setSelectedLanguage: (lang: SupportedLanguage) => void;
   isSearching: boolean;
+  isPartnerReconnecting: boolean;
   matchData: MatchData | null;
   messages: ChatMessage[];
   lastReaction: { emoji: string; id: string } | null;
@@ -87,6 +88,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [socket, setSocket] = useState<Socket | null>(null);
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [isPartnerReconnecting, setIsPartnerReconnecting] = useState<boolean>(false);
   const [matchData, setMatchData] = useState<MatchData | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [lastReaction, setLastReaction] = useState<{ emoji: string; id: string } | null>(null);
@@ -97,6 +99,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const [matchError, setMatchError] = useState<string | null>(null);
 
   const socketRef = useRef<Socket | null>(null);
+  const prevSocketIdRef = useRef<string | undefined>(undefined);
   const usernameRef = useRef<string>(username);
   const selectedLanguageRef = useRef<SupportedLanguage>(selectedLanguage);
   const matchDataRef = useRef<MatchData | null>(matchData);
@@ -131,17 +134,19 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const [serverUrlState, setServerUrlState] = useState<string>(() => {
     try {
-      return localStorage.getItem(SERVER_URL_KEY) || (import.meta as any).env?.VITE_SERVER_URL || '';
+      const stored = validateServerUrl(localStorage.getItem(SERVER_URL_KEY) || '');
+      return stored || (import.meta as any).env?.VITE_SERVER_URL || '';
     } catch {
       return (import.meta as any).env?.VITE_SERVER_URL || '';
     }
   });
 
   const setServerUrl = useCallback((url: string) => {
-    setServerUrlState(url);
+    const validated = validateServerUrl(url);
+    setServerUrlState(validated);
     try {
-      if (url.trim()) {
-        localStorage.setItem(SERVER_URL_KEY, url.trim());
+      if (validated) {
+        localStorage.setItem(SERVER_URL_KEY, validated);
       } else {
         localStorage.removeItem(SERVER_URL_KEY);
       }
@@ -155,6 +160,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       setSocket(null);
       setIsConnected(false);
       setIsSearching(false);
+      setIsPartnerReconnecting(false);
       matchDataRef.current = null;
       setMatchData(null);
       return;
@@ -169,7 +175,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
     let customStoredUrl = '';
     try {
-      customStoredUrl = localStorage.getItem(SERVER_URL_KEY) || '';
+      customStoredUrl = validateServerUrl(localStorage.getItem(SERVER_URL_KEY) || '');
     } catch {}
     const resolvedServerUrl =
       customStoredUrl ||
@@ -196,6 +202,9 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         username: usernameRef.current,
         language: selectedLanguageRef.current
       });
+      if (socketInstance.id) {
+        prevSocketIdRef.current = socketInstance.id;
+      }
     });
 
     socketInstance.on('connect_error', (err: any) => {
@@ -205,10 +214,15 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
     });
 
-    socketInstance.on('disconnect', () => {
+    socketInstance.on('disconnect', (reason: string) => {
       setIsConnected(false);
-      setIsSearching(false);
-      setMatchData(null);
+      const isPermanent = reason === 'io client disconnect' || reason === 'io server disconnect';
+      if (isPermanent) {
+        setIsSearching(false);
+        setIsPartnerReconnecting(false);
+        matchDataRef.current = null;
+        setMatchData(null);
+      }
       setOnlineCount(1);
       setActiveChattingCount(0);
       setInQueueCount(0);
@@ -253,9 +267,43 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       console.log('[Socket] Matched with stranger:', data);
       matchDataRef.current = data;
       setIsSearching(false);
+      setIsPartnerReconnecting(false);
       setMatchData(data);
       setMessages([]);
       SoundEffects.playMatchSound();
+    });
+
+    socketInstance.on('room_restored', (data: MatchData) => {
+      const oldId = prevSocketIdRef.current;
+      const newId = socketInstance.id;
+      if (oldId && newId && oldId !== newId) {
+        setMessages(prev => prev.map(m => (m.senderId === oldId ? { ...m, senderId: newId } : m)));
+        prevSocketIdRef.current = newId;
+      }
+      matchDataRef.current = data;
+      setIsSearching(false);
+      setIsPartnerReconnecting(false);
+      setMatchData(data);
+    });
+
+    socketInstance.on('partner_reconnecting', () => {
+      setIsPartnerReconnecting(true);
+    });
+
+    socketInstance.on('partner_reconnected', (data: { roomId: string; peerSocketId: string }) => {
+      setIsPartnerReconnecting(false);
+      setMatchData(prev => {
+        if (!prev || prev.roomId !== data.roomId) return prev;
+        const oldPeerId = prev.peerSocketId;
+        if (oldPeerId !== data.peerSocketId) {
+          setMessages(msgs =>
+            msgs.map(m => (m.senderId === oldPeerId ? { ...m, senderId: data.peerSocketId } : m))
+          );
+        }
+        const updated = { ...prev, peerSocketId: data.peerSocketId };
+        matchDataRef.current = updated;
+        return updated;
+      });
     });
 
     socketInstance.on('partner_disconnected', (data: { roomId: string; reason: string }) => {
@@ -265,17 +313,10 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
       console.log('[Socket] Partner disconnected:', data?.reason);
       SoundEffects.playSkipSound();
+      setIsPartnerReconnecting(false);
+      setIsSearching(false);
       matchDataRef.current = null;
       setMatchData(null);
-      // Seamless Omegle-style continuous matching: automatically find next stranger!
-      setIsSearching(true);
-      if (socketInstance.connected) {
-        socketInstance.emit('join_queue', {
-          guestId,
-          username: usernameRef.current,
-          language: selectedLanguageRef.current
-        });
-      }
     });
 
     socketInstance.on('chat_message', (msg: ChatMessage) => {
@@ -388,6 +429,8 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     matchDataRef.current = null;
     setMatchData(null);
     setIsSearching(false);
+    setIsPartnerReconnecting(false);
+    setMessages([]);
     if (socketRef.current && socketRef.current.connected) {
       socketRef.current.emit('end_call', { roomId });
       socketRef.current.emit('leave_queue');
@@ -398,7 +441,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     if (!text.trim()) return;
 
     const currentMatch = matchDataRef.current;
-    if (!socketRef.current || !currentMatch) return;
+    if (!socketRef.current || !socketRef.current.connected || !currentMatch) return;
     socketRef.current.emit('chat_message', {
       roomId: currentMatch.roomId,
       text: text.trim()
@@ -453,6 +496,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     selectedLanguage,
     setSelectedLanguage,
     isSearching,
+    isPartnerReconnecting,
     matchData,
     messages,
     lastReaction,
@@ -479,6 +523,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     username,
     selectedLanguage,
     isSearching,
+    isPartnerReconnecting,
     matchData,
     messages,
     lastReaction,

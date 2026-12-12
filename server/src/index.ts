@@ -13,24 +13,41 @@ import { SUPPORTED_LANGUAGES } from './types';
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 
-// CORS configuration for local dev and production domains
-const PUBLIC_APP_URL = (process.env.CLIENT_APP_URL || 'https://mingleo.netlify.app').trim();
-const allowedOrigins = [
+// Strict CORS configuration for local dev, LAN mobile tests, and production Mingleo origins
+const PUBLIC_APP_URL = (process.env.CLIENT_APP_URL || 'https://mingleo.netlify.app').trim().replace(/\/+$/, '');
+const envOrigins = (process.env.CLIENT_ORIGIN || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(o => o && o !== '*');
+
+const exactAllowedOrigins = new Set<string>([
   PUBLIC_APP_URL,
   'https://mingleo.netlify.app',
-  'http://localhost:5173',
-  'http://localhost:4173',
-  'http://localhost:3000',
-  'http://127.0.0.1:5173',
-  process.env.CLIENT_ORIGIN || '*'
-];
+  'https://mingleo.netlify.com',
+  ...envOrigins,
+]);
+
+export function isAllowedOrigin(origin?: string): boolean {
+  if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, '');
+  if (exactAllowedOrigins.has(normalized)) return true;
+  if (/^https:\/\/[a-z0-9-]+--mingleo\.netlify\.(app|com)$/i.test(normalized)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) return true;
+  if (/^https?:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(normalized)) {
+    return true;
+  }
+  return false;
+}
 
 app.use(cors({
   origin: (origin, callback) => {
-    // Allow any origin in dev or when origin is undefined (mobile apps, curl, etc.)
-    callback(null, true);
+    if (isAllowedOrigin(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
   },
   credentials: true
 }));
@@ -38,11 +55,17 @@ app.use(cors({
 app.use(express.json({ limit: '64kb' }));
 app.use('/api/auth', createAuthRouter());
 
-// Initialize Socket.io with robust timeouts and WebRTC signaling capabilities
+// Initialize Socket.io with strict CORS, robust timeouts and WebRTC signaling capabilities
 const io = new Server(server, {
   cors: {
-    origin: '*',
-    methods: ['GET', 'POST']
+    origin: (origin, callback) => {
+      if (isAllowedOrigin(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error('Origin not allowed by CORS policy'), false);
+    },
+    methods: ['GET', 'POST'],
+    credentials: true,
   },
   pingTimeout: 20000,
   pingInterval: 10000,

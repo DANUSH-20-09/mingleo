@@ -41,6 +41,12 @@ interface AuthContextType {
   signup: (name: string, email: string, password: string) => Promise<SignupResult>;
   login: (email: string, password: string) => Promise<void>;
   requestLoginOtp: (email: string) => Promise<{ sent: boolean; email: string; message: string }>;
+  requestPasswordReset: (email: string) => Promise<{ sent: boolean; email: string; message: string }>;
+  resetPassword: (params: {
+    email: string;
+    otp: string;
+    newPassword: string;
+  }) => Promise<{ reset: boolean; email: string; message: string }>;
   verifyOtp: (params: {
     email: string;
     otp: string;
@@ -49,7 +55,7 @@ interface AuthContextType {
   loginWithGoogle: (credential: string) => Promise<void>;
   resendVerification: (
     email: string,
-    purpose?: 'verify' | 'login'
+    purpose?: 'verify' | 'login' | 'reset'
   ) => Promise<{ sent?: boolean; alreadyVerified?: boolean; email?: string; message: string }>;
   verifyEmail: (params: {
     token?: string;
@@ -312,7 +318,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [saveSession]
   );
 
-  const resendVerification = useCallback(async (email: string, purpose: 'verify' | 'login' = 'verify') => {
+  const resendVerification = useCallback(async (email: string, purpose: 'verify' | 'login' | 'reset' = 'verify') => {
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail) {
       throw new Error('Please enter your email address first.');
@@ -377,6 +383,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const requestPasswordReset = useCallback(async (email: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new Error('Please enter your email address.');
+    }
+    const apiBase = resolveApiBaseUrl();
+    const res = await fetch(`${apiBase}/api/auth/forgot-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: normalizedEmail }),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) {
+      throw new Error(data?.error || `Could not send reset OTP (HTTP ${res.status}).`);
+    }
+    return {
+      sent: Boolean(data?.sent),
+      email: data?.email || normalizedEmail,
+      message: data?.message || 'Password reset OTP sent! Check your email for the 6-digit code.',
+    };
+  }, []);
+
+  const resetPassword = useCallback(
+    async ({ email, otp, newPassword }: { email: string; otp: string; newPassword: string }) => {
+      const normalizedEmail = email.trim().toLowerCase();
+      const cleanedOtp = otp.trim().replace(/\s+/g, '');
+      if (newPassword.trim().length < 6) {
+        throw new Error('New password must be at least 6 non-space characters.');
+      }
+      const apiBase = resolveApiBaseUrl();
+      const res = await fetch(`${apiBase}/api/auth/reset-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, otp: cleanedOtp, newPassword }),
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        throw new Error(data?.error || `Password reset failed (HTTP ${res.status}).`);
+      }
+      return {
+        reset: Boolean(data?.reset),
+        email: data?.email || normalizedEmail,
+        message: data?.message || 'Password updated successfully! You can now sign in with your new password.',
+      };
+    },
+    []
+  );
+
   return (
     <AuthContext.Provider
       value={{
@@ -387,6 +441,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signup,
         login,
         requestLoginOtp,
+        requestPasswordReset,
+        resetPassword,
         verifyOtp,
         loginWithGoogle,
         resendVerification,

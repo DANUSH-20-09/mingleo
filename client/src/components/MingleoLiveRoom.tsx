@@ -63,6 +63,7 @@ interface MingleoLiveRoomProps {
   onOpenGuidelines?: () => void;
   onOpenAbout?: () => void;
   isSocketConnected?: boolean;
+  isPartnerReconnecting?: boolean;
   onlineCount?: number;
   activeChattingCount?: number;
   inQueueCount?: number;
@@ -118,6 +119,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   onOpenGuidelines,
   onOpenAbout,
   isSocketConnected = true,
+  isPartnerReconnecting = false,
   onlineCount = 1,
   activeChattingCount = 0,
   inQueueCount = 0,
@@ -127,7 +129,13 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
   onLogout,
 }) => {
   const [inputText, setInputText] = useState<string>('');
-  const [autoReroll, setAutoReroll] = useState<boolean>(false);
+  const [autoReroll, setAutoReroll] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mingleo_auto_reroll') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [isLangOpen, setIsLangOpen] = useState<boolean>(false);
   const [hasDisconnected, setHasDisconnected] = useState<boolean>(false);
   const [localWarning, setLocalWarning] = useState<string | null>(null);
@@ -147,25 +155,31 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
     chatScrollRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isConnected, isSearching, hasDisconnected]);
 
-  // Track disconnection transitions cleanly: only trigger if actively in a call and partner leaves while socket is online
+  // Track disconnection transitions cleanly without wiping state on checkbox toggles
   useEffect(() => {
     if (isConnected) {
       wasConnectedRef.current = true;
       userExitedCallRef.current = false;
       setHasDisconnected(false);
-    } else if (wasConnectedRef.current && !userExitedCallRef.current && !isSearching && isSocketConnected) {
-      setHasDisconnected(true);
-      wasConnectedRef.current = false;
-      if (autoReroll) {
-        const timer = setTimeout(() => {
-          onNext();
-        }, 1500);
-        return () => clearTimeout(timer);
-      }
-    } else {
+    } else if (isSearching) {
       setHasDisconnected(false);
+    } else if (wasConnectedRef.current && !userExitedCallRef.current && isSocketConnected) {
+      wasConnectedRef.current = false;
+      setHasDisconnected(true);
     }
-  }, [isConnected, isSearching, isSocketConnected, autoReroll, onNext]);
+  }, [isConnected, isSearching, isSocketConnected]);
+
+  // Honor Auto-Reconnect preference independently of state transition
+  useEffect(() => {
+    if (!hasDisconnected || !autoReroll || isConnected || isSearching || !isSocketConnected) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setHasDisconnected(false);
+      onNext();
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [hasDisconnected, autoReroll, isConnected, isSearching, isSocketConnected, onNext]);
 
   // Clean Exit handler: user explicitly chooses to stop call, preventing auto-reroll
   const handleExitCall = () => {
@@ -639,6 +653,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               <button
                 type="button"
                 onClick={() => onToggleMic()}
+                aria-label={isAudioMuted ? 'Unmute microphone' : 'Mute microphone'}
                 className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all ${
                   isAudioMuted
                     ? 'bg-rose-500/20 border-rose-500/40 text-rose-400 hover:bg-rose-500/30 shadow-sm'
@@ -654,6 +669,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               <button
                 type="button"
                 onClick={() => onToggleCam()}
+                aria-label={isVideoDisabled ? 'Turn camera on' : 'Turn camera off'}
                 className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all ${
                   isVideoDisabled
                     ? 'bg-rose-500/20 border-rose-500/40 text-rose-400 hover:bg-rose-500/30 shadow-sm'
@@ -671,6 +687,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                   type="button"
                   disabled={!isConnected && !isScreenSharing}
                   onClick={handleScreenShareToggle}
+                  aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
                   className={`px-3 py-2 rounded-xl border flex items-center gap-1.5 text-xs font-bold transition-all disabled:opacity-40 disabled:cursor-not-allowed ${
                     isScreenSharing
                       ? 'bg-blue-600 border-blue-500 text-white shadow-md shadow-blue-500/30'
@@ -688,6 +705,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                 type="button"
                 disabled={!isConnected}
                 onClick={handleInsertIcebreaker}
+                aria-label="Insert random icebreaker question"
                 className="px-3 py-2 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed border border-amber-500/30 text-amber-300 text-xs font-bold flex items-center gap-1.5 transition-all shadow-sm"
                 title={isConnected ? 'Insert a fun icebreaker question' : 'Connect with a stranger to use Icebreaker'}
               >
@@ -769,6 +787,18 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               );
             })}
 
+            {/* Reconnecting Network Status */}
+            {isConnected && (!isSocketConnected || isPartnerReconnecting) && (
+              <div className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-[11px] text-amber-200 flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                <span>
+                  {!isSocketConnected
+                    ? 'Connection interrupted — reconnecting to chat & call...'
+                    : 'Stranger connection interrupted — waiting for reconnect...'}
+                </span>
+              </div>
+            )}
+
             {/* When Stranger Disconnects */}
             {hasDisconnected && !isSearching && (
               <div className="pt-2 space-y-2.5 text-center p-3 rounded-xl bg-[#0e1628] border border-slate-800">
@@ -781,7 +811,13 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                   <input
                     type="checkbox"
                     checked={autoReroll}
-                    onChange={(e) => setAutoReroll(e.target.checked)}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setAutoReroll(next);
+                      try {
+                        localStorage.setItem('mingleo_auto_reroll', String(next));
+                      } catch {}
+                    }}
                     className="rounded border-slate-700 bg-slate-900 text-blue-600 focus:ring-0"
                   />
                   <span>Auto-reconnect next time</span>
@@ -789,6 +825,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
 
                 {/* Next Chat Button */}
                 <button
+                  type="button"
                   onClick={() => {
                     setHasDisconnected(false);
                     onNext();
@@ -820,9 +857,15 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               ref={inputRef}
               type="text"
               value={inputText}
-              disabled={!isConnected}
+              disabled={!isConnected || !isSocketConnected}
               onChange={handleInputChange}
-              placeholder={isConnected ? 'Type a message...' : 'Connect with a stranger to chat...'}
+              placeholder={
+                !isConnected
+                  ? 'Connect with a stranger to chat...'
+                  : !isSocketConnected
+                  ? 'Reconnecting to chat...'
+                  : 'Type a message...'
+              }
               maxLength={300}
               className="flex-1 px-3 py-2 text-xs text-white placeholder-slate-500 bg-[#12192c] border border-slate-700/80 rounded-xl focus:outline-none focus:border-cyan-400 transition-colors disabled:opacity-50"
             />
@@ -830,7 +873,8 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             {/* Send Button */}
             <button
               type="submit"
-              disabled={!isConnected || !inputText.trim()}
+              aria-label="Send message"
+              disabled={!isConnected || !isSocketConnected || !inputText.trim()}
               className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-md shadow-blue-600/30 shrink-0"
             >
               Send

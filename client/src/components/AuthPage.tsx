@@ -20,6 +20,8 @@ export const AuthPage: React.FC = () => {
     login,
     signup,
     requestLoginOtp,
+    requestPasswordReset,
+    resetPassword,
     verifyOtp,
     loginWithGoogle,
     resendVerification,
@@ -27,12 +29,13 @@ export const AuthPage: React.FC = () => {
   } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp' | 'forgot'>('password');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [pendingOtp, setPendingOtp] = useState<{ email: string; purpose: 'verify' | 'login' } | null>(null);
+  const [pendingOtp, setPendingOtp] = useState<{ email: string; purpose: 'verify' | 'login' | 'reset' } | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResending, setIsResending] = useState(false);
@@ -202,6 +205,14 @@ export const AuthPage: React.FC = () => {
         setOtpCode('');
         setEmail(res.email);
         setInfoMsg(res.message);
+      } else if (loginMethod === 'forgot') {
+        const res = await requestPasswordReset(email.trim());
+        setUnverifiedEmail(res.email);
+        setPendingOtp({ email: res.email, purpose: 'reset' });
+        setOtpCode('');
+        setNewPassword('');
+        setEmail(res.email);
+        setInfoMsg(res.message);
       } else {
         await login(email.trim(), password);
       }
@@ -236,15 +247,33 @@ export const AuthPage: React.FC = () => {
     setInfoMsg(null);
     setIsVerifyingOtp(true);
     try {
-      const res = await verifyOtp({ email: targetEmail, otp: cleanedOtp, purpose });
-      setOtpCode('');
-      if (purpose === 'verify') {
+      if (purpose === 'reset') {
+        if (newPassword.trim().length < 6) {
+          setErrorMsg('New password must be at least 6 non-space characters.');
+          setIsVerifyingOtp(false);
+          return;
+        }
+        const res = await resetPassword({ email: targetEmail, otp: cleanedOtp, newPassword });
+        setOtpCode('');
+        setNewPassword('');
+        setPassword('');
         setPendingOtp(null);
         setUnverifiedEmail(null);
         setMode('login');
         setLoginMethod('password');
         setEmail(res.email || targetEmail);
-        setInfoMsg(res.message || 'Email verified successfully! You can now log in.');
+        setInfoMsg(res.message || 'Password updated successfully! You can now sign in with your new password.');
+      } else {
+        const res = await verifyOtp({ email: targetEmail, otp: cleanedOtp, purpose });
+        setOtpCode('');
+        if (purpose === 'verify') {
+          setPendingOtp(null);
+          setUnverifiedEmail(null);
+          setMode('login');
+          setLoginMethod('password');
+          setEmail(res.email || targetEmail);
+          setInfoMsg(res.message || 'Email verified successfully! You can now log in.');
+        }
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Invalid or expired OTP code.');
@@ -398,7 +427,11 @@ export const AuthPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-cyan-400 shrink-0" />
                 <span className="text-xs font-bold text-white">
-                  {pendingOtp.purpose === 'login' ? 'Enter Login OTP' : 'Verify Your Email OTP'}
+                  {pendingOtp.purpose === 'login'
+                    ? 'Enter Login OTP'
+                    : pendingOtp.purpose === 'reset'
+                    ? 'Reset Password via OTP'
+                    : 'Verify Your Email OTP'}
                 </span>
               </div>
               <button
@@ -423,14 +456,51 @@ export const AuthPage: React.FC = () => {
               value={otpCode}
               onChange={e => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
               placeholder="000000"
+              aria-label="6-digit OTP verification code"
               className="w-full py-2.5 px-3 rounded-xl bg-[#0c1222] border border-slate-700 text-center font-mono text-lg tracking-[0.4em] text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-400"
             />
+            {pendingOtp.purpose === 'reset' && (
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                  New Password
+                </label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={e => setNewPassword(e.target.value)}
+                    placeholder="At least 6 characters"
+                    className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#0c1222] border border-slate-700 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(s => !s)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                    aria-label="Toggle new password visibility"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+            )}
             <button
               type="submit"
-              disabled={isVerifyingOtp || otpCode.length !== 6}
+              disabled={isVerifyingOtp || otpCode.length !== 6 || (pendingOtp.purpose === 'reset' && newPassword.trim().length < 6)}
               className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
             >
-              <span>{isVerifyingOtp ? 'Verifying...' : pendingOtp.purpose === 'login' ? 'Verify OTP & Sign In' : 'Verify OTP'}</span>
+              <span>
+                {isVerifyingOtp
+                  ? 'Verifying...'
+                  : pendingOtp.purpose === 'login'
+                  ? 'Verify OTP & Sign In'
+                  : pendingOtp.purpose === 'reset'
+                  ? 'Reset Password'
+                  : 'Verify OTP'}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
@@ -520,9 +590,26 @@ export const AuthPage: React.FC = () => {
 
           {(mode === 'signup' || loginMethod === 'password') && (
             <div className="space-y-1">
-              <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-                Password
-              </label>
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                  Password
+                </label>
+                {mode === 'login' && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      setLoginMethod('forgot');
+                      setPendingOtp(null);
+                      setErrorMsg(null);
+                      setInfoMsg(null);
+                    }}
+                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 transition-colors"
+                  >
+                    Forgot Password?
+                  </button>
+                )}
+              </div>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
@@ -559,13 +646,15 @@ export const AuthPage: React.FC = () => {
                 ? 'Create Account'
                 : loginMethod === 'otp'
                 ? 'Send Login OTP'
+                : loginMethod === 'forgot'
+                ? 'Send Reset OTP'
                 : 'Sign In'}
             </span>
             <ArrowRight className="w-4 h-4" />
           </button>
 
           {mode === 'login' && (
-            <div className="text-center pt-1">
+            <div className="flex items-center justify-center gap-4 pt-1 flex-wrap">
               <button
                 type="button"
                 disabled={isSubmitting}
@@ -579,6 +668,21 @@ export const AuthPage: React.FC = () => {
               >
                 {loginMethod === 'password' ? 'Sign in with Email OTP instead' : 'Sign in with Password instead'}
               </button>
+              {loginMethod === 'otp' && (
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setLoginMethod('forgot');
+                    setPendingOtp(null);
+                    setErrorMsg(null);
+                    setInfoMsg(null);
+                  }}
+                  className="text-[11px] font-semibold text-slate-400 hover:text-cyan-300 transition-colors"
+                >
+                  Forgot Password?
+                </button>
+              )}
             </div>
           )}
         </form>

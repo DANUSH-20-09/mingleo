@@ -95,9 +95,8 @@ export const MediaStreamProvider: React.FC<{
         localStreamRef.current = stream;
         setLocalStream(stream);
         setMediaState('ready');
-        setIsAudioMuted(false);
-        setIsVideoDisabled(false);
-        isAudioMutedRef.current = false;
+        setIsAudioMuted(isAudioMutedRef.current);
+        setIsVideoDisabled(isVideoDisabledRef.current);
         isVideoDisabledRef.current = false;
 
         await refreshDevices();

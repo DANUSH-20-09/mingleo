@@ -15,6 +15,7 @@ interface UseWebRTCProps {
   } | null;
   videoQuality?: '720p' | '480p' | '360p';
   enableDiagnostics?: boolean;
+  onScreenShareError?: (message: string) => void;
 }
 
 const DEFAULT_VIDEO_MAX_BITRATE = 650_000;
@@ -92,7 +93,14 @@ async function applySenderParameters(
   }
 }
 
-export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p', enableDiagnostics = true }: UseWebRTCProps) {
+export function useWebRTC({
+  socket,
+  localStream,
+  matchData,
+  videoQuality = '480p',
+  enableDiagnostics = true,
+  onScreenShareError,
+}: UseWebRTCProps) {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<WebRTCConnectionStatus>('idle');
   const [isAudioMuted, setIsAudioMuted] = useState<boolean>(false);
@@ -131,6 +139,9 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
   const isScreenSharingRef = useRef<boolean>(false);
   const pendingRenegotiationRef = useRef<boolean>(false);
   const stopScreenShareRef = useRef<() => Promise<void>>(async () => {});
+  const onScreenShareErrorRef = useRef<((msg: string) => void) | undefined>(onScreenShareError);
+  onScreenShareErrorRef.current = onScreenShareError;
+  const lastIceRestartAtRef = useRef<number>(0);
   const videoQualityRef = useRef<'720p' | '480p' | '360p'>(videoQuality);
   videoQualityRef.current = videoQuality;
   const prevStatsRef = useRef<{ timestamp: number; audioBytes: number; videoBytes: number }>({
@@ -143,8 +154,12 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
     localStreamRef.current = localStream;
   }, [localStream]);
 
-  const isScreenShareSupported = typeof navigator !== 'undefined' &&
-    !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia);
+  const isMobileDevice =
+    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const isScreenShareSupported =
+    !isMobileDevice &&
+    typeof navigator !== 'undefined' &&
+    !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
 
   // Toggle Audio (Mute / Unmute) cleanly without mutating inside React state updaters
   const toggleAudio = useCallback((forceState?: boolean) => {
@@ -226,18 +241,24 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
     setScreenStream(null);
     setIsScreenSharing(false);
 
-    // Revert WebRTC sender track back to camera video track
+    // Revert WebRTC sender track back to camera video track (or clear safely if audio-only)
     const activeLocal = localStreamRef.current;
-    if (peerConnectionRef.current && activeLocal) {
-      const cameraVideoTrack = activeLocal.getVideoTracks()[0];
+    if (peerConnectionRef.current) {
+      const cameraVideoTrack = activeLocal?.getVideoTracks()[0] || null;
       const senders = peerConnectionRef.current.getSenders();
-      const videoSender = senders.find(s => s.track && s.track.kind === 'video');
-      if (videoSender && cameraVideoTrack) {
+      const videoSender = senders.find(s => s.track && s.track.kind === 'video')
+        || peerConnectionRef.current.getTransceivers().find(tr => tr.receiver?.track?.kind === 'video')?.sender;
+      if (videoSender) {
         try {
-          cameraVideoTrack.enabled = !isVideoDisabledRef.current;
-          await videoSender.replaceTrack(cameraVideoTrack);
-          await applySenderParameters(peerConnectionRef.current, false, videoQualityRef.current);
-          console.log('[WebRTC] Reverted video track to camera.');
+          if (cameraVideoTrack) {
+            cameraVideoTrack.enabled = !isVideoDisabledRef.current;
+            await videoSender.replaceTrack(cameraVideoTrack);
+            await applySenderParameters(peerConnectionRef.current, false, videoQualityRef.current);
+            console.log('[WebRTC] Reverted video track to camera.');
+          } else {
+            await videoSender.replaceTrack(null);
+            console.log('[WebRTC] Cleared screen share track cleanly (audio-only mode).');
+          }
         } catch (err) {
           console.warn('[WebRTC] Error replacing track back to camera:', err);
         }
@@ -257,6 +278,7 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
   // Start Screen Sharing
   const startScreenShare = useCallback(async (): Promise<boolean> => {
     if (!isScreenShareSupported) {
+      onScreenShareErrorRef.current?.('Screen sharing is not supported in this browser.');
       return false;
     }
 
@@ -265,11 +287,14 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
         video: {
           cursor: 'always',
         } as any,
-        audio: true
+        audio: false
       });
 
       const screenVideoTrack = displayStream.getVideoTracks()[0];
-      if (!screenVideoTrack) return false;
+      if (!screenVideoTrack) {
+        onScreenShareErrorRef.current?.('No screen video track was selected.');
+        return false;
+      }
 
       screenStreamRef.current = displayStream;
       isScreenSharingRef.current = true;
@@ -321,8 +346,12 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
 
       return true;
     } catch (err: any) {
-      if (err.name !== 'NotAllowedError') {
-        console.error('[WebRTC] Error starting screen share:', err);
+      const errName = err?.name || '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'AbortError') {
+        onScreenShareErrorRef.current?.('Screen sharing permission was denied or cancelled.');
+      } else {
+        console.warn('[WebRTC] Screen share unavailable:', err?.message || err);
+        onScreenShareErrorRef.current?.('Screen sharing is unavailable or blocked in this browser window.');
       }
       return false;
     }
@@ -506,31 +535,39 @@ export function useWebRTC({ socket, localStream, matchData, videoQuality = '480p
       }
     };
 
-    // Fast ICE restart helper
+    // Bidirectional throttled ICE restart helper (allows either peer to recover dropped networks cleanly)
     const triggerIceRestart = () => {
       const activePc = peerConnectionRef.current;
-      if (!activePc || activePc.signalingState === 'closed') return;
-      if (matchData.isInitiator && typeof activePc.restartIce === 'function') {
-        try {
-          console.warn('[WebRTC] Fast ICE restart triggered via TURN relay...');
+      if (!activePc || activePc.signalingState === 'closed' || activePc.connectionState === 'connected') return;
+      const now = Date.now();
+      if (now - lastIceRestartAtRef.current < 4000) return;
+      lastIceRestartAtRef.current = now;
+
+      try {
+        console.warn('[WebRTC] Fast ICE restart triggered via TURN/STUN relay...');
+        if (typeof activePc.restartIce === 'function') {
           activePc.restartIce();
-          activePc.createOffer({ iceRestart: true })
-            .then(async (offer) => {
-              if (activePc.signalingState === 'closed') return;
-              await activePc.setLocalDescription(offer);
-              socket.emit('signal_offer', {
-                roomId: matchData.roomId,
-                to: matchData.peerSocketId,
-                sdp: offer
-              });
-              console.log('[WebRTC] Sent ICE restart offer.');
-            })
-            .catch(err => {
-              console.error('[WebRTC] ICE restart offer error:', err);
-            });
-        } catch (err) {
-          console.error('[WebRTC] Error calling restartIce:', err);
         }
+        if (activePc.signalingState !== 'stable') {
+          pendingRenegotiationRef.current = true;
+          return;
+        }
+        activePc.createOffer({ iceRestart: true })
+          .then(async (offer) => {
+            if (activePc.signalingState !== 'stable') return;
+            await activePc.setLocalDescription(offer);
+            socket.emit('signal_offer', {
+              roomId: matchData.roomId,
+              to: matchData.peerSocketId,
+              sdp: offer
+            });
+            console.log('[WebRTC] Sent ICE restart offer.');
+          })
+          .catch(err => {
+            console.warn('[WebRTC] ICE restart offer note:', err?.message || err);
+          });
+      } catch (err) {
+        console.warn('[WebRTC] ICE restart note:', err);
       }
     };
 

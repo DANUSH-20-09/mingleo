@@ -37,9 +37,10 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
     console.log(`[Socket] User connected: ${socket.id}`);
     notifyCounts();
 
-    // Register / Initial handshake
+    // Register / Initial handshake (with transient room recovery check)
     socket.on('register', (data: { guestId: string; username: string; language: SupportedLanguage }) => {
       store.getOrCreateSession(socket.id, data.guestId, data.username, data.language);
+      matchmaker.tryRestoreRoom(socket, data.guestId);
       socket.emit('registered', { socketId: socket.id });
       notifyCounts();
     });
@@ -407,10 +408,10 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
     });
 
     // Disconnect
-    socket.on('disconnect', () => {
-      console.log(`[Socket] User disconnected: ${socket.id}`);
+    socket.on('disconnect', (reason: string) => {
+      console.log(`[Socket] User disconnected: ${socket.id} (${reason})`);
       nearbyManager.handleLeave(socket.id);
-      matchmaker.handleDisconnect(socket.id);
+      matchmaker.handleDisconnect(socket.id, reason, socket.data?.authUser?.id);
       notifyCounts();
       setTimeout(notifyCounts, 100);
     });

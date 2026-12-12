@@ -1,10 +1,12 @@
 import nodemailer from 'nodemailer';
 
+export type OtpEmailPurpose = 'verify' | 'login' | 'reset';
+
 export interface VerificationEmailPayload {
   to: string;
   name: string;
   otp: string;
-  purpose?: 'verify' | 'login';
+  purpose?: OtpEmailPurpose;
 }
 
 export interface EmailSendResult {
@@ -18,7 +20,7 @@ export interface CapturedVerificationEmail {
   to: string;
   subject: string;
   otp: string;
-  purpose: 'verify' | 'login';
+  purpose: OtpEmailPurpose;
   sentAt: number;
 }
 
@@ -43,18 +45,28 @@ function escapeHtml(value: string): string {
 }
 
 function buildOtpEmailContent(payload: VerificationEmailPayload) {
-  const purpose: 'verify' | 'login' = payload.purpose === 'login' ? 'login' : 'verify';
+  const purpose: OtpEmailPurpose =
+    payload.purpose === 'login' ? 'login' : payload.purpose === 'reset' ? 'reset' : 'verify';
   const safeName = escapeHtml(payload.name || 'there');
   const safeOtp = escapeHtml(payload.otp);
   const subject =
     purpose === 'login'
       ? 'Your Mingleo login verification code'
+      : purpose === 'reset'
+      ? 'Your Mingleo password reset code'
       : 'Your Mingleo email verification code';
 
-  const heading = purpose === 'login' ? 'Your Mingleo Login OTP' : 'Verify Your Email Address';
+  const heading =
+    purpose === 'login'
+      ? 'Your Mingleo Login OTP'
+      : purpose === 'reset'
+      ? 'Reset Your Password'
+      : 'Verify Your Email Address';
   const intro =
     purpose === 'login'
       ? `Hi ${safeName}, enter the 6-digit one-time verification code below to sign in to Mingleo:`
+      : purpose === 'reset'
+      ? `Hi ${safeName}, enter the 6-digit verification code below to reset your Mingleo password:`
       : `Hi ${safeName}, thanks for signing up for Mingleo! Enter the 6-digit OTP code below to verify your email address:`;
 
   const text = [
@@ -62,6 +74,8 @@ function buildOtpEmailContent(payload: VerificationEmailPayload) {
     '',
     purpose === 'login'
       ? 'Use the following 6-digit OTP code to sign in to your Mingleo account:'
+      : purpose === 'reset'
+      ? 'Use the following 6-digit OTP code to reset your Mingleo password:'
       : 'Use the following 6-digit OTP code to verify your Mingleo email address:',
     '',
     `OTP Code: ${payload.otp}`,
@@ -100,17 +114,21 @@ function cleanEnv(val?: string): string {
   return (val || '').trim().replace(/^['"]|['"]$/g, '');
 }
 
-export function isDirectMailerConfigured(): boolean {
-  if (process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') return true;
-  if (cleanEnv(process.env.RESEND_API_KEY)) return true;
-  if (cleanEnv(process.env.SMTP_URL)) return true;
+export function getEmailTransportMode(): 'test_capture' | 'resend' | 'smtp' | 'supabase_fallback' {
+  if (process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') return 'test_capture';
+  if (cleanEnv(process.env.RESEND_API_KEY)) return 'resend';
+  if (cleanEnv(process.env.SMTP_URL)) return 'smtp';
   const smtpHost = cleanEnv(process.env.SMTP_HOST);
   const smtpUser = cleanEnv(process.env.SMTP_USER);
   const smtpPass = cleanEnv(process.env.SMTP_PASS);
-  if (smtpUser && smtpPass && (smtpHost || smtpUser.toLowerCase().endsWith('@gmail.com'))) {
-    return true;
+  if (smtpHost || (smtpUser && smtpPass && smtpUser.toLowerCase().endsWith('@gmail.com'))) {
+    return 'smtp';
   }
-  return Boolean(smtpHost);
+  return 'supabase_fallback';
+}
+
+export function isDirectMailerConfigured(): boolean {
+  return getEmailTransportMode() !== 'supabase_fallback';
 }
 
 export async function sendVerificationEmail(payload: VerificationEmailPayload): Promise<EmailSendResult> {

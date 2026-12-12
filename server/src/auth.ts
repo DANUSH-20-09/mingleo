@@ -5,13 +5,33 @@ import { store } from './store';
 import {
   clearCapturedVerificationEmail,
   getCapturedVerificationEmail,
+  getEmailTransportMode,
   isDirectMailerConfigured,
+  OtpEmailPurpose,
   sendVerificationEmail,
 } from './mailer';
 
 export const UNVERIFIED_LOGIN_MESSAGE = 'Please verify your email before logging in.';
-const OTP_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_OTP_TTL_MS = 10 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
+
+function getOtpTtlMs(): number {
+  if (process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') {
+    const testTtl = Number(process.env.MINGLEO_TEST_OTP_TTL_MS);
+    if (Number.isFinite(testTtl) && testTtl > 0) {
+      return testTtl;
+    }
+  }
+  return DEFAULT_OTP_TTL_MS;
+}
+
+function sanitizeDisplayName(raw: unknown): string {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 32);
+}
 
 export interface AuthUser {
   id: string;
@@ -49,9 +69,21 @@ const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function checkAuthRateLimit(ip: string): boolean {
   const now = Date.now();
-  const entry = authRateBuckets.get(ip);
+  if (authRateBuckets.size > 500) {
+    for (const [key, bucket] of authRateBuckets.entries()) {
+      if (bucket.resetAt <= now) {
+        authRateBuckets.delete(key);
+      }
+    }
+  }
+  if (authRateBuckets.size >= 5000) {
+    const oldestKey = authRateBuckets.keys().next().value;
+    if (oldestKey) authRateBuckets.delete(oldestKey);
+  }
+  const normalizedIp = (ip || 'unknown').trim() || 'unknown';
+  const entry = authRateBuckets.get(normalizedIp);
   if (!entry || entry.resetAt <= now) {
-    authRateBuckets.set(ip, { count: 1, resetAt: now + 60_000 });
+    authRateBuckets.set(normalizedIp, { count: 1, resetAt: now + 60_000 });
     return true;
   }
   if (entry.count >= 30) {
@@ -310,6 +342,7 @@ export function createAuthRouter(): Router {
       return res.json({
         persistence: 'memory',
         tableReady: false,
+        emailTransport: getEmailTransportMode(),
         hint: store.getSupabaseInitError() || 'Add SUPABASE_URL and SUPABASE_SERVICE_KEY in Render Environment.',
       });
     }
@@ -322,12 +355,14 @@ export function createAuthRouter(): Router {
         return res.json({
           persistence: 'supabase',
           tableReady: false,
+          emailTransport: getEmailTransportMode(),
           hint: `Supabase connected, but table check failed (${error.message}). Run server/supabase-schema.sql in Supabase SQL Editor and use SUPABASE_SERVICE_KEY.`,
         });
       }
       return res.json({
         persistence: 'supabase',
         tableReady: true,
+        emailTransport: getEmailTransportMode(),
         userCount: count ?? 0,
       });
     } catch (err: any) {
@@ -402,14 +437,15 @@ export function createAuthRouter(): Router {
 
   async function dispatchOtpForUser(
     user: AuthUser,
-    purpose: 'verify' | 'login',
+    purpose: OtpEmailPurpose,
     signupPassword?: string
   ): Promise<{ sent: boolean; channel: string; error?: string; statusCode?: number }> {
     const now = Date.now();
+    const otpTtlMs = getOtpTtlMs();
     if (isDirectMailerConfigured()) {
       const otp = generateOtpCode();
       user.verificationTokenHash = hashOtp(user.email, otp);
-      user.verificationExpiresAt = now + OTP_TTL_MS;
+      user.verificationExpiresAt = now + otpTtlMs;
       user.verificationSentAt = now;
       user.otpAttempts = 0;
 
@@ -441,10 +477,10 @@ export function createAuthRouter(): Router {
       };
     }
 
-    if (purpose === 'login') {
+    if (purpose === 'login' || purpose === 'reset') {
       const { error } = await supabaseAuth.auth.signInWithOtp({
         email: user.email,
-        options: { shouldCreateUser: true },
+        options: { shouldCreateUser: false },
       });
       if (error) {
         const mapped = mapSupabaseEmailError(error);
@@ -456,7 +492,7 @@ export function createAuthRouter(): Router {
         };
       }
       user.verificationTokenHash = undefined;
-      user.verificationExpiresAt = now + OTP_TTL_MS;
+      user.verificationExpiresAt = now + otpTtlMs;
       user.verificationSentAt = now;
       user.otpAttempts = 0;
       return { sent: true, channel: 'supabase' };
@@ -495,7 +531,7 @@ export function createAuthRouter(): Router {
         }
       }
       user.verificationTokenHash = undefined;
-      user.verificationExpiresAt = now + OTP_TTL_MS;
+      user.verificationExpiresAt = now + otpTtlMs;
       user.verificationSentAt = now;
       user.otpAttempts = 0;
       return { sent: true, channel: 'supabase' };
@@ -515,7 +551,7 @@ export function createAuthRouter(): Router {
       };
     }
     user.verificationTokenHash = undefined;
-    user.verificationExpiresAt = now + OTP_TTL_MS;
+    user.verificationExpiresAt = now + otpTtlMs;
     user.verificationSentAt = now;
     user.otpAttempts = 0;
     return { sent: true, channel: 'supabase' };
@@ -545,12 +581,12 @@ export function createAuthRouter(): Router {
         return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute.' });
       }
 
-      const name = String(req.body?.name || '').trim();
+      const name = sanitizeDisplayName(req.body?.name);
       const email = String(req.body?.email || '').trim().toLowerCase();
       const password = String(req.body?.password || '');
 
       if (!name || name.length < 2) {
-        return res.status(400).json({ error: 'Please enter a display name (at least 2 characters).' });
+        return res.status(400).json({ error: 'Please enter a valid display name (at least 2 characters).' });
       }
       if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ error: 'Please enter a valid email address.' });
@@ -583,7 +619,7 @@ export function createAuthRouter(): Router {
             requiresVerification: true,
             verificationMethod: 'otp',
             email: existing.email,
-            expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+            expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
             message: 'We sent a 6-digit OTP to your email. Verify it to enable email & password login.',
           });
         }
@@ -616,7 +652,7 @@ export function createAuthRouter(): Router {
         requiresVerification: true,
         verificationMethod: 'otp',
         email: user.email,
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
         message: 'Verification OTP sent! Enter the 6-digit code sent to your email before logging in.',
       });
     } catch (err) {
@@ -666,12 +702,144 @@ export function createAuthRouter(): Router {
         sent: true,
         verificationMethod: 'otp',
         email: user.email,
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
         message: 'Login OTP sent! Enter the 6-digit code sent to your email to sign in.',
       });
     } catch (err) {
       console.error('[Auth] Request login OTP error:', err);
       return res.status(500).json({ error: 'Could not send login OTP. Please try again.' });
+    }
+  });
+
+  // Forgot Password: Request 6-digit OTP to reset password
+  router.post('/forgot-password', async (req: Request, res: Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkAuthRateLimit(clientIp)) {
+        return res.status(429).json({ error: 'Too many password reset requests. Please wait a minute.' });
+      }
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+
+      const user = await findUserByEmail(email);
+      if (!user) {
+        return res.status(404).json({ error: 'No account found for this email address. Please Sign Up first.' });
+      }
+
+      const cooldownMs = process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1' ? 0 : 30_000;
+      if (cooldownMs > 0 && user.verificationSentAt && Date.now() - user.verificationSentAt < cooldownMs) {
+        const waitSec = Math.ceil((cooldownMs - (Date.now() - user.verificationSentAt)) / 1000);
+        return res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another password reset OTP.`,
+        });
+      }
+
+      const delivery = await dispatchOtpForUser(user, 'reset');
+      if (!delivery.sent) {
+        return res.status(delivery.statusCode || 503).json({
+          error: delivery.error || 'Could not send password reset OTP right now.',
+        });
+      }
+
+      await saveUserToStore(user);
+
+      return res.json({
+        sent: true,
+        verificationMethod: 'otp',
+        email: user.email,
+        expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
+        message: 'Password reset OTP sent! Enter the 6-digit code from your email and choose a new password.',
+      });
+    } catch (err) {
+      console.error('[Auth] Forgot password error:', err);
+      return res.status(500).json({ error: 'Could not process password reset request. Please try again.' });
+    }
+  });
+
+  // Reset Password with verified 6-digit OTP
+  router.post('/reset-password', async (req: Request, res: Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkAuthRateLimit(clientIp)) {
+        return res.status(429).json({ error: 'Too many password reset attempts. Please wait a minute.' });
+      }
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      const otpCode = String(req.body?.otp || '').trim().replace(/\s+/g, '');
+      const newPassword = String(req.body?.newPassword || req.body?.password || '');
+
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+      if (!/^\d{6}$/.test(otpCode)) {
+        return res.status(400).json({ error: 'Please enter the valid 6-digit numeric OTP code sent to your email.' });
+      }
+      if (newPassword.trim().length < 6 || newPassword.length > 128) {
+        return res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+      }
+
+      const user = await findUserByEmail(email);
+      if (!user) {
+        return res.status(400).json({ error: 'Invalid or expired OTP code. Please request a new reset OTP.' });
+      }
+
+      if ((user.otpAttempts || 0) >= MAX_OTP_ATTEMPTS) {
+        user.verificationTokenHash = undefined;
+        user.verificationExpiresAt = undefined;
+        await saveUserToStore(user);
+        return res.status(429).json({ error: 'Too many incorrect OTP attempts. Please request a new password reset OTP.' });
+      }
+
+      if (user.verificationTokenHash && user.verificationExpiresAt) {
+        if (Date.now() > user.verificationExpiresAt) {
+          user.verificationTokenHash = undefined;
+          user.verificationExpiresAt = undefined;
+          await saveUserToStore(user);
+          return res.status(400).json({ error: 'OTP code has expired. Please request a new password reset code.' });
+        }
+        if (!constantTimeHexEqual(hashOtp(email, otpCode), user.verificationTokenHash)) {
+          user.otpAttempts = (user.otpAttempts || 0) + 1;
+          await saveUserToStore(user);
+          return res.status(400).json({ error: 'Invalid OTP code. Please check the 6-digit code sent to your email.' });
+        }
+      } else {
+        const supabaseAuth = createEphemeralSupabaseAuthClient();
+        if (!supabaseAuth) {
+          return res.status(400).json({ error: 'Password reset OTP expired or invalid. Please request a new code.' });
+        }
+        const verifyResult = await supabaseAuth.auth.verifyOtp({
+          email,
+          token: otpCode,
+          type: 'email',
+        });
+        if (verifyResult.error || !verifyResult.data?.user?.email) {
+          user.otpAttempts = (user.otpAttempts || 0) + 1;
+          await saveUserToStore(user);
+          return res.status(400).json({ error: 'Invalid or expired OTP code. Please request a new reset code.' });
+        }
+      }
+
+      user.passwordHash = hashPassword(newPassword);
+      user.pendingPasswordHash = undefined;
+      user.emailVerified = true;
+      user.verificationTokenHash = undefined;
+      user.verificationExpiresAt = undefined;
+      user.otpAttempts = 0;
+      user.lastLoginAt = Date.now();
+      await saveUserToStore(user);
+      clearCapturedVerificationEmail(user.email);
+
+      return res.json({
+        reset: true,
+        email: user.email,
+        message: 'Password updated successfully! You can now sign in with your new password.',
+      });
+    } catch (err) {
+      console.error('[Auth] Reset password error:', err);
+      return res.status(500).json({ error: 'Could not reset password. Please try again.' });
     }
   });
 
@@ -686,13 +854,25 @@ export function createAuthRouter(): Router {
     type?: string;
   }): Promise<{ ok: boolean; status: number; body: Record<string, any> }> {
     const email = String(payload.email || '').trim().toLowerCase();
-    const otpCode = String(payload.otp || payload.token || '').trim().replace(/\s+/g, '');
+    const explicitOtp = String(payload.otp || '').trim().replace(/\s+/g, '');
+    const rawLinkToken = String(payload.token || '').trim();
+    const otpCode = explicitOtp || rawLinkToken;
     const purpose = payload.purpose === 'login' ? 'login' : 'verify';
     const accessToken = String(payload.accessToken || '').trim();
     const tokenHash = String(payload.tokenHash || '').trim();
     const otpType = payload.type === 'email' ? 'email' : 'signup';
 
     if (email && otpCode) {
+      if (!explicitOtp && rawLinkToken && !/^\d{6}$/.test(rawLinkToken)) {
+        return {
+          ok: false,
+          status: 400,
+          body: {
+            error:
+              'This verification link has expired or been replaced by 6-digit OTP verification. Click "Resend Verification Email" for a fresh 6-digit code.',
+          },
+        };
+      }
       if (!/^\d{6}$/.test(otpCode)) {
         return {
           ok: false,
@@ -723,6 +903,9 @@ export function createAuthRouter(): Router {
 
       if (user.verificationTokenHash && user.verificationExpiresAt) {
         if (Date.now() > user.verificationExpiresAt) {
+          user.verificationTokenHash = undefined;
+          user.verificationExpiresAt = undefined;
+          await saveUserToStore(user);
           return {
             ok: false,
             status: 400,
@@ -949,7 +1132,8 @@ export function createAuthRouter(): Router {
       }
 
       const email = String(req.body?.email || '').trim().toLowerCase();
-      const purpose = req.body?.purpose === 'login' ? 'login' : 'verify';
+      const purpose: OtpEmailPurpose =
+        req.body?.purpose === 'login' ? 'login' : req.body?.purpose === 'reset' ? 'reset' : 'verify';
       if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ error: 'Please enter a valid email address.' });
       }
@@ -988,7 +1172,7 @@ export function createAuthRouter(): Router {
         sent: true,
         verificationMethod: 'otp',
         email: user.email,
-        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
         message: 'Verification OTP resent! Check your email for the 6-digit code.',
       });
     } catch (err) {
