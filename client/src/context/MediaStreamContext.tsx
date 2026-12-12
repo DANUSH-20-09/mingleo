@@ -84,7 +84,14 @@ export const MediaStreamProvider: React.FC<{
           localStreamRef.current = null;
         }
 
-        const stream = await requestUserMedia(settingsRef.current, targetFacing);
+        const stream = await Promise.race([
+          requestUserMedia(settingsRef.current, targetFacing),
+          new Promise<never>((_, reject) => {
+            setTimeout(() => {
+              reject(new Error('Camera/microphone request timed out. Please allow access in your browser prompt and try again.'));
+            }, 25000);
+          }),
+        ]);
         stream.getAudioTracks().forEach(t => {
           t.enabled = !isAudioMutedRef.current;
         });
@@ -97,7 +104,6 @@ export const MediaStreamProvider: React.FC<{
         setMediaState('ready');
         setIsAudioMuted(isAudioMutedRef.current);
         setIsVideoDisabled(isVideoDisabledRef.current);
-        isVideoDisabledRef.current = false;
 
         await refreshDevices();
         return stream;

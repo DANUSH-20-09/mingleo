@@ -38,6 +38,8 @@ interface AuthContextType {
   token: string | null;
   isAuthenticated: boolean;
   googleClientId: string;
+  isGoogleConfigLoading: boolean;
+  refreshGoogleConfig: () => Promise<string>;
   signup: (name: string, email: string, password: string) => Promise<SignupResult>;
   login: (email: string, password: string) => Promise<void>;
   requestLoginOtp: (email: string) => Promise<{ sent: boolean; email: string; message: string }>;
@@ -73,6 +75,43 @@ const UNVERIFIED_LOGIN_ERROR = 'Please verify your email before logging in.';
 const AuthContext = createContext<AuthContextType | null>(null);
 const inFlightVerifyRequests = new Map<string, Promise<{ verified: boolean; email?: string; message: string }>>();
 
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs: number = 20000
+): Promise<Response> {
+  const controller = new AbortController();
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort);
+    }
+  }
+
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err: any) {
+    if (timedOut) {
+      throw new Error('Server is taking longer than expected to respond. Please try again in a moment.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
 function readStoredVerifiedSession(): { token: string; user: AuthUser } | null {
   try {
     const raw = localStorage.getItem(AUTH_STORAGE_KEY);
@@ -94,6 +133,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [googleClientId, setGoogleClientId] = useState<string>(() => {
     return ((import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || '').trim();
   });
+  const [isGoogleConfigLoading, setIsGoogleConfigLoading] = useState<boolean>(() => {
+    return !((import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || '').trim();
+  });
+
+  const refreshGoogleConfig = useCallback(async (signal?: AbortSignal): Promise<string> => {
+    const apiBase = resolveApiBaseUrl();
+    if (!apiBase) {
+      setIsGoogleConfigLoading(false);
+      return '';
+    }
+    setIsGoogleConfigLoading(true);
+    try {
+      const res = await fetchWithTimeout(`${apiBase}/api/auth/config`, { signal }, 15000);
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const cid = String(data?.googleClientId || '').trim();
+        if (cid) {
+          setGoogleClientId(cid);
+          return cid;
+        }
+      }
+      return '';
+    } catch {
+      return '';
+    } finally {
+      setIsGoogleConfigLoading(false);
+    }
+  }, []);
 
   const saveSession = useCallback((nextToken: string, nextUser: AuthUser) => {
     setToken(nextToken);
@@ -119,24 +186,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     const apiBase = resolveApiBaseUrl();
-    if (!apiBase) return;
+    if (!apiBase) {
+      setIsGoogleConfigLoading(false);
+      return;
+    }
     const controller = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    fetch(`${apiBase}/api/auth/config`, { signal: controller.signal })
-      .then(res => (res.ok ? res.json() : null))
-      .then(data => {
-        if (data?.googleClientId) {
-          setGoogleClientId(String(data.googleClientId).trim());
-        }
-      })
-      .catch(() => {});
+    refreshGoogleConfig(controller.signal).then(cid => {
+      if (!cid && !controller.signal.aborted) {
+        retryTimer = setTimeout(() => {
+          void refreshGoogleConfig(controller.signal);
+        }, 2500);
+      }
+    });
 
     const startupToken = initialTokenRef.current;
     if (startupToken) {
-      fetch(`${apiBase}/api/auth/me`, {
-        headers: { Authorization: `Bearer ${startupToken}` },
-        signal: controller.signal,
-      })
+      fetchWithTimeout(
+        `${apiBase}/api/auth/me`,
+        {
+          headers: { Authorization: `Bearer ${startupToken}` },
+          signal: controller.signal,
+        },
+        15000
+      )
         .then(async res => {
           if (res.status === 401 || res.status === 403) {
             logout();
@@ -154,8 +228,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         .catch(() => {});
     }
 
-    return () => controller.abort();
-  }, [logout, saveSession]);
+    return () => {
+      controller.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
+  }, [logout, refreshGoogleConfig, saveSession]);
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -202,7 +279,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error('Password must be at least 6 non-space characters.');
       }
       const apiBase = resolveApiBaseUrl();
-      const res = await fetch(`${apiBase}/api/auth/signup`, {
+      const res = await fetchWithTimeout(`${apiBase}/api/auth/signup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: trimmedName, email: trimmedEmail, password }),
@@ -229,7 +306,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (email: string, password: string) => {
       const normalizedEmail = email.trim().toLowerCase();
       const apiBase = resolveApiBaseUrl();
-      const res = await fetch(`${apiBase}/api/auth/login`, {
+      const res = await fetchWithTimeout(`${apiBase}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, password }),
@@ -259,7 +336,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Please enter your email address.');
     }
     const apiBase = resolveApiBaseUrl();
-    const res = await fetch(`${apiBase}/api/auth/request-login-otp`, {
+    const res = await fetchWithTimeout(`${apiBase}/api/auth/request-login-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: normalizedEmail }),
@@ -280,7 +357,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const normalizedEmail = email.trim().toLowerCase();
       const cleanedOtp = otp.trim().replace(/\s+/g, '');
       const apiBase = resolveApiBaseUrl();
-      const res = await fetch(`${apiBase}/api/auth/verify-otp`, {
+      const res = await fetchWithTimeout(`${apiBase}/api/auth/verify-otp`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, otp: cleanedOtp, purpose }),
@@ -304,14 +381,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = useCallback(
     async (credential: string) => {
       const apiBase = resolveApiBaseUrl();
-      const res = await fetch(`${apiBase}/api/auth/google`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ credential }),
-      });
+      const res = await fetchWithTimeout(
+        `${apiBase}/api/auth/google`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ credential }),
+        },
+        20000
+      );
       const data = await parseJsonSafe(res);
       if (!res.ok) {
         throw new Error(data?.error || `Google Sign-In failed (HTTP ${res.status}).`);
+      }
+      if (!data?.token || !data?.user) {
+        throw new Error('Google Sign-In did not return a valid session.');
       }
       saveSession(data.token, { ...data.user, emailVerified: true });
     },
@@ -324,7 +408,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Please enter your email address first.');
     }
     const apiBase = resolveApiBaseUrl();
-    const res = await fetch(`${apiBase}/api/auth/resend-verification`, {
+    const res = await fetchWithTimeout(`${apiBase}/api/auth/resend-verification`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: normalizedEmail, purpose }),
@@ -357,7 +441,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const promise = (async () => {
         const apiBase = resolveApiBaseUrl();
-        const res = await fetch(`${apiBase}/api/auth/verify-email`, {
+        const res = await fetchWithTimeout(`${apiBase}/api/auth/verify-email`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(params),
@@ -389,7 +473,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Please enter your email address.');
     }
     const apiBase = resolveApiBaseUrl();
-    const res = await fetch(`${apiBase}/api/auth/forgot-password`, {
+    const res = await fetchWithTimeout(`${apiBase}/api/auth/forgot-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: normalizedEmail }),
@@ -413,7 +497,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error('New password must be at least 6 non-space characters.');
       }
       const apiBase = resolveApiBaseUrl();
-      const res = await fetch(`${apiBase}/api/auth/reset-password`, {
+      const res = await fetchWithTimeout(`${apiBase}/api/auth/reset-password`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: normalizedEmail, otp: cleanedOtp, newPassword }),
@@ -438,6 +522,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         token,
         isAuthenticated: Boolean(user && token && user.emailVerified === true),
         googleClientId,
+        isGoogleConfigLoading,
+        refreshGoogleConfig,
         signup,
         login,
         requestLoginOtp,

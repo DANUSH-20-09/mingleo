@@ -1,5 +1,6 @@
 import test, { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -75,11 +76,70 @@ describe('1. Unit Tests — Moderation Engine & AppStore', () => {
 
 describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
   let serverProc;
+  let mockGoogleServer;
+  const TEST_GOOGLE_CLIENT_ID = 'test-google-client-id.apps.googleusercontent.com';
 
   before(async () => {
+    const tokenClaims = {
+      'tok-new-google': {
+        aud: TEST_GOOGLE_CLIENT_ID,
+        email: 'googleuser@mingleo.dev',
+        email_verified: true,
+        name: 'Google Tester',
+        picture: 'https://example.com/avatar.png',
+      },
+      'tok-verified-link': {
+        aud: TEST_GOOGLE_CLIENT_ID,
+        email: 'tester@mingleo.dev',
+        email_verified: true,
+        name: 'Tester Linked',
+        picture: 'https://example.com/linked.png',
+      },
+      'tok-prehijack-victim': {
+        aud: TEST_GOOGLE_CLIENT_ID,
+        email: 'prehijack@mingleo.dev',
+        email_verified: true,
+        name: 'Real Victim',
+      },
+      'tok-wrong-aud': {
+        aud: 'wrong-client-id',
+        email: 'bad@mingleo.dev',
+        email_verified: true,
+        name: 'Bad Aud',
+      },
+      'tok-unverified-email': {
+        aud: TEST_GOOGLE_CLIENT_ID,
+        email: 'unvergoogle@mingleo.dev',
+        email_verified: false,
+        name: 'Unver Google',
+      },
+    };
+
+    mockGoogleServer = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      const idToken = reqUrl.searchParams.get('id_token') || '';
+      const claims = tokenClaims[idToken];
+      if (!claims) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error_description: 'Invalid Value' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(claims));
+    });
+    await new Promise(resolve => mockGoogleServer.listen(0, '127.0.0.1', resolve));
+    const mockGooglePort = mockGoogleServer.address().port;
+
     serverProc = spawn('node', ['dist/index.js'], {
       cwd: serverDir,
-      env: { ...process.env, PORT: String(TEST_PORT), ADMIN_KEY, MINGLEO_TEST_EMAIL_CAPTURE: '1' },
+      env: {
+        ...process.env,
+        PORT: String(TEST_PORT),
+        ADMIN_KEY,
+        GOOGLE_CLIENT_ID: TEST_GOOGLE_CLIENT_ID,
+        MINGLEO_TEST_EMAIL_CAPTURE: '1',
+        GOOGLE_TEST_TOKENINFO_URL: `http://127.0.0.1:${mockGooglePort}/tokeninfo`,
+      },
       stdio: 'ignore',
     });
     await waitForServer(BASE_URL);
@@ -88,6 +148,9 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
   after(() => {
     if (serverProc && !serverProc.killed) {
       serverProc.kill('SIGTERM');
+    }
+    if (mockGoogleServer) {
+      mockGoogleServer.close();
     }
   });
 
@@ -122,10 +185,12 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(valid.status, 200);
   });
 
+  let helperIpCounter = 10;
   async function signupVerifyAndLogin(name, email, password) {
+    const ip = `198.51.100.${helperIpCounter++}`;
     const signupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
       body: JSON.stringify({ name, email, password }),
     });
     assert.equal(signupRes.status, 201);
@@ -135,13 +200,13 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.match(otp, /^\d{6}$/);
     const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
       body: JSON.stringify({ email, otp, purpose: 'verify' }),
     });
     assert.equal(verifyRes.status, 200);
     const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': ip },
       body: JSON.stringify({ email, password }),
     });
     assert.equal(loginRes.status, 200);
@@ -412,6 +477,104 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     } finally {
       ttlProc.kill('SIGTERM');
     }
+  });
+
+  test('Google OAuth Sign-Up, Duplicate Login, Safe Account Linking & Pre-Hijack Protection (TC012/TC013)', async () => {
+    const cfg = await fetch(`${BASE_URL}/api/auth/config`).then(r => r.json());
+    assert.equal(cfg.googleClientId, TEST_GOOGLE_CLIENT_ID);
+
+    // Reject audience mismatch and unverified Google email
+    const badAud = await fetch(`${BASE_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'tok-wrong-aud' }),
+    });
+    assert.equal(badAud.status, 401);
+
+    const unverG = await fetch(`${BASE_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'tok-unverified-email' }),
+    });
+    assert.equal(unverG.status, 401);
+
+    // 1. New user Google Sign-Up (no email OTP required; immediate verified session)
+    const gSignUp = await fetch(`${BASE_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'tok-new-google' }),
+    });
+    assert.equal(gSignUp.status, 200);
+    const gSignUpJson = await gSignUp.json();
+    assert.ok(gSignUpJson.token);
+    assert.equal(gSignUpJson.user.emailVerified, true);
+    assert.equal(gSignUpJson.user.provider, 'google');
+    assert.equal(gSignUpJson.user.email, 'googleuser@mingleo.dev');
+
+    const gMe = await fetch(`${BASE_URL}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${gSignUpJson.token}` },
+    });
+    assert.equal(gMe.status, 200);
+
+    // 2. Duplicate Google login returns existing account safely without duplicate row
+    const usersBefore = await fetch(`${BASE_URL}/api/auth/users`, {
+      headers: { 'x-admin-key': ADMIN_KEY },
+    }).then(r => r.json());
+    const gDup = await fetch(`${BASE_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'tok-new-google' }),
+    });
+    assert.equal(gDup.status, 200);
+    const gDupJson = await gDup.json();
+    assert.equal(gDupJson.user.id, gSignUpJson.user.id);
+    const usersAfter = await fetch(`${BASE_URL}/api/auth/users`, {
+      headers: { 'x-admin-key': ADMIN_KEY },
+    }).then(r => r.json());
+    assert.equal(usersAfter.count, usersBefore.count);
+
+    // 3. Safe Verified Account Linking: verified password user logs in with Google -> BOTH work
+    const linkedG = await fetch(`${BASE_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'tok-verified-link' }),
+    });
+    assert.equal(linkedG.status, 200);
+    const linkedGJson = await linkedG.json();
+    assert.equal(linkedGJson.user.email, 'tester@mingleo.dev');
+    assert.equal(linkedGJson.user.emailVerified, true);
+
+    const passStillWorks = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', password: 'UpdatedPassword123!' }),
+    });
+    assert.equal(passStillWorks.status, 200);
+
+    // 4. Security: Unverified signup pre-hijack password is WIPED when real owner uses Google Sign-In
+    const hijackAttempt = await fetch(`${BASE_URL}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Attacker', email: 'prehijack@mingleo.dev', password: 'AttackerPassword123!' }),
+    });
+    assert.equal(hijackAttempt.status, 201);
+
+    const realOwnerGoogle = await fetch(`${BASE_URL}/api/auth/google`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ credential: 'tok-prehijack-victim' }),
+    });
+    assert.equal(realOwnerGoogle.status, 200);
+    const ownerJson = await realOwnerGoogle.json();
+    assert.equal(ownerJson.user.name, 'Real Victim');
+    assert.equal(ownerJson.user.emailVerified, true);
+
+    const attackerLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'prehijack@mingleo.dev', password: 'AttackerPassword123!' }),
+    });
+    assert.notEqual(attackerLogin.status, 200, 'Pre-hijacked unverified password MUST be cleared on Google link');
   });
 
   test('Socket.IO rejects unauthenticated connections and supports verified strict matching, relay, transient reconnect & skip', async () => {

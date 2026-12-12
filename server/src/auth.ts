@@ -331,7 +331,7 @@ export function createAuthRouter(): Router {
   // Public Google Client ID config for frontend GSI button
   router.get('/config', (_req: Request, res: Response) => {
     res.json({
-      googleClientId: (process.env.GOOGLE_CLIENT_ID || '').trim(),
+      googleClientId: (process.env.GOOGLE_CLIENT_ID || process.env.Client_ID || '').trim(),
     });
   });
 
@@ -1264,15 +1264,25 @@ export function createAuthRouter(): Router {
     }
 
     try {
+      const testTokenInfoUrl =
+        process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1'
+          ? (process.env.GOOGLE_TEST_TOKENINFO_URL || '').trim()
+          : '';
+      const tokenInfoBase =
+        testTokenInfoUrl && /^http:\/\/127\.0\.0\.1:\d+\//.test(testTokenInfoUrl)
+          ? testTokenInfoUrl
+          : 'https://oauth2.googleapis.com/tokeninfo';
+      const separator = tokenInfoBase.includes('?') ? '&' : '?';
       const verifyRes = await fetch(
-        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(credential)}`
+        `${tokenInfoBase}${separator}id_token=${encodeURIComponent(credential)}`,
+        { signal: AbortSignal.timeout(10_000) }
       );
       if (!verifyRes.ok) {
         return res.status(401).json({ error: 'Invalid or expired Google Sign-In token.' });
       }
 
       const info: any = await verifyRes.json();
-      const expectedClientId = (process.env.GOOGLE_CLIENT_ID || '').trim();
+      const expectedClientId = (process.env.GOOGLE_CLIENT_ID || process.env.Client_ID || '').trim();
       if (expectedClientId && info.aud !== expectedClientId) {
         return res.status(401).json({ error: 'Google token audience mismatch.' });
       }
@@ -1285,21 +1295,36 @@ export function createAuthRouter(): Router {
 
       const now = Date.now();
       const existing = await findUserByEmail(email);
+      const googleName =
+        sanitizeDisplayName(info.name) ||
+        sanitizeDisplayName(existing?.name) ||
+        sanitizeDisplayName(email.split('@')[0]) ||
+        'Mingleo User';
+      const wasAlreadyVerified = existing?.emailVerified === true;
+
+      // Never allow Google Sign-In to implicitly validate an unverified pre-hijacked password
       const user: AuthUser = existing
         ? {
             ...existing,
-            name: String(info.name || existing.name).slice(0, 32),
+            name: googleName,
             avatar: info.picture || existing.avatar,
+            provider: wasAlreadyVerified ? existing.provider : 'google',
+            passwordHash: wasAlreadyVerified ? existing.passwordHash : undefined,
+            pendingPasswordHash: undefined,
+            verificationTokenHash: undefined,
+            verificationExpiresAt: undefined,
+            otpAttempts: 0,
             emailVerified: true,
             lastLoginAt: now,
           }
         : {
             id: `usr_${crypto.randomBytes(8).toString('hex')}`,
-            name: String(info.name || email.split('@')[0]).slice(0, 32),
+            name: googleName,
             email,
             avatar: info.picture,
             provider: 'google',
             emailVerified: true,
+            otpAttempts: 0,
             createdAt: now,
             lastLoginAt: now,
           };
@@ -1309,7 +1334,10 @@ export function createAuthRouter(): Router {
         token: signSessionToken(user),
         user: sanitizeUser(user),
       });
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        return res.status(504).json({ error: 'Google verification timed out. Please try again.' });
+      }
       console.error('[Auth] Google token verification error:', err);
       return res.status(500).json({ error: 'Failed to verify Google Sign-In. Please try again.' });
     }

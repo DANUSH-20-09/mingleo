@@ -17,6 +17,8 @@ import { useAuth } from '../context/AuthContext';
 export const AuthPage: React.FC = () => {
   const {
     googleClientId,
+    isGoogleConfigLoading,
+    refreshGoogleConfig,
     login,
     signup,
     requestLoginOtp,
@@ -38,6 +40,7 @@ export const AuthPage: React.FC = () => {
   const [pendingOtp, setPendingOtp] = useState<{ email: string; purpose: 'verify' | 'login' | 'reset' } | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [isVerifyingLink, setIsVerifyingLink] = useState(false);
@@ -46,6 +49,9 @@ export const AuthPage: React.FC = () => {
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
 
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const loginWithGoogleRef = useRef(loginWithGoogle);
+  loginWithGoogleRef.current = loginWithGoogle;
+  const initializedGoogleClientRef = useRef<string>('');
 
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
@@ -117,46 +123,71 @@ export const AuthPage: React.FC = () => {
 
   useEffect(() => {
     if (!googleClientId || !googleBtnRef.current) return;
+    let isMounted = true;
+    let scriptWatchdog: ReturnType<typeof setTimeout> | null = null;
 
     const initGoogleButton = () => {
+      if (!isMounted) return;
+      if (scriptWatchdog) {
+        clearTimeout(scriptWatchdog);
+        scriptWatchdog = null;
+      }
       const g = (window as any).google;
       if (!g?.accounts?.id || !googleBtnRef.current) return;
 
-      g.accounts.id.initialize({
-        client_id: googleClientId,
-        callback: async (response: { credential?: string }) => {
-          if (!response?.credential) return;
-          setErrorMsg(null);
-          setIsSubmitting(true);
-          try {
-            await loginWithGoogle(response.credential);
-          } catch (err: any) {
-            setErrorMsg(err?.message || 'Google Sign-In failed.');
-          } finally {
-            setIsSubmitting(false);
-          }
-        },
-      });
+      if (initializedGoogleClientRef.current !== googleClientId) {
+        g.accounts.id.initialize({
+          client_id: googleClientId,
+          callback: async (response: { credential?: string }) => {
+            if (!response?.credential) return;
+            setErrorMsg(null);
+            setInfoMsg(null);
+            setIsGoogleLoading(true);
+            try {
+              await loginWithGoogleRef.current(response.credential);
+            } catch (err: any) {
+              setErrorMsg(err?.message || 'Google Sign-In failed. Please try again.');
+            } finally {
+              setIsGoogleLoading(false);
+            }
+          },
+        });
+        initializedGoogleClientRef.current = googleClientId;
+      }
 
+      const containerWidth = googleBtnRef.current.parentElement?.clientWidth || 340;
+      const buttonWidth = Math.max(220, Math.min(340, containerWidth));
       googleBtnRef.current.innerHTML = '';
       g.accounts.id.renderButton(googleBtnRef.current, {
         theme: 'filled_black',
         size: 'large',
         shape: 'pill',
-        width: 340,
+        width: buttonWidth,
         text: mode === 'signup' ? 'signup_with' : 'continue_with',
       });
     };
 
     if ((window as any).google?.accounts?.id) {
       initGoogleButton();
-      return;
+      return () => {
+        isMounted = false;
+      };
     }
+
+    scriptWatchdog = setTimeout(() => {
+      if (isMounted && !(window as any).google?.accounts?.id) {
+        setErrorMsg('Google Sign-In script took too long to load. Disable ad/script blockers or use Email below.');
+      }
+    }, 15000);
 
     const existingScript = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
     if (existingScript) {
       existingScript.addEventListener('load', initGoogleButton);
-      return () => existingScript.removeEventListener('load', initGoogleButton);
+      return () => {
+        isMounted = false;
+        if (scriptWatchdog) clearTimeout(scriptWatchdog);
+        existingScript.removeEventListener('load', initGoogleButton);
+      };
     }
 
     const script = document.createElement('script');
@@ -165,14 +196,19 @@ export const AuthPage: React.FC = () => {
     script.defer = true;
     script.onload = initGoogleButton;
     script.onerror = () => {
-      setErrorMsg('Google Sign-In could not load right now. Please use email and password below.');
+      if (scriptWatchdog) clearTimeout(scriptWatchdog);
+      if (isMounted) {
+        setErrorMsg('Google Sign-In could not load right now. Please use Email below.');
+      }
     };
     document.head.appendChild(script);
     return () => {
+      isMounted = false;
+      if (scriptWatchdog) clearTimeout(scriptWatchdog);
       script.onload = null;
       script.onerror = null;
     };
-  }, [googleClientId, loginWithGoogle, mode]);
+  }, [googleClientId, mode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -305,10 +341,15 @@ export const AuthPage: React.FC = () => {
     }
   };
 
-  const handleFallbackGoogleClick = () => {
-    setErrorMsg(
-      'Google Sign-In is temporarily unavailable on this server. Please sign in or create an account with your email below.'
-    );
+  const handleFallbackGoogleClick = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    const cid = await refreshGoogleConfig();
+    if (!cid) {
+      setErrorMsg(
+        'Google Sign-In is still connecting or unavailable on this server. Try again in a few seconds or sign in with Email below.'
+      );
+    }
   };
 
   return (
@@ -509,13 +550,21 @@ export const AuthPage: React.FC = () => {
         {/* Continue with Google */}
         <div className="space-y-3">
           {googleClientId ? (
-            <div ref={googleBtnRef} className="flex justify-center min-h-[44px]" />
+            <div className="space-y-2">
+              <div ref={googleBtnRef} className="flex justify-center min-h-[44px]" />
+              {isGoogleLoading && (
+                <div className="text-center text-[11px] text-cyan-300 flex items-center justify-center gap-1.5">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>Signing in with Google...</span>
+                </div>
+              )}
+            </div>
           ) : (
             <button
               type="button"
-              disabled={isSubmitting}
+              disabled={isSubmitting || isGoogleConfigLoading || isGoogleLoading}
               onClick={handleFallbackGoogleClick}
-              className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow transition-colors"
+              className="w-full py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 shadow transition-colors disabled:opacity-70"
             >
               <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
                 <path
@@ -535,7 +584,13 @@ export const AuthPage: React.FC = () => {
                   d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96z"
                 />
               </svg>
-              <span>{mode === 'signup' ? 'Sign up with Google' : 'Continue with Google'}</span>
+              <span>
+                {isGoogleConfigLoading
+                  ? 'Connecting Google Sign-In...'
+                  : mode === 'signup'
+                  ? 'Sign up with Google'
+                  : 'Continue with Google'}
+              </span>
             </button>
           )}
 
