@@ -17,3 +17,6 @@ Thumbs.db
 
 # Zip files
 *.zip
+
+# Netlify local state
+.netlify/
