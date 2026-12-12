@@ -7,24 +7,41 @@ export class AppStore {
   private reports: ReportRecord[] = [];
   private totalMatchesCount: number = 0;
   private supabase: SupabaseClient | null = null;
+  private supabaseInitError: string | null = null;
 
   constructor() {
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const supabaseKey = process.env.SUPABASE_SERVICE_KEY || process.env.SUPABASE_ANON_KEY;
+    const cleanEnv = (val?: string) => (val || '').trim().replace(/^['"]|['"]$/g, '');
+    const supabaseUrl = cleanEnv(process.env.SUPABASE_URL);
+    const supabaseKey =
+      cleanEnv(process.env.SUPABASE_SERVICE_KEY) ||
+      cleanEnv(process.env.SUPABASE_SECRET_KEY) ||
+      cleanEnv(process.env.SUPABASE_ANON_KEY);
+
     if (supabaseUrl && supabaseKey) {
-      try {
-        this.supabase = createClient(supabaseUrl, supabaseKey);
-        console.log('[Store] Supabase client initialized for persistence.');
-      } catch (err) {
-        console.warn('[Store] Supabase init failed, using in-memory store:', err);
+      if (!/^https?:\/\//i.test(supabaseUrl)) {
+        this.supabaseInitError = 'SUPABASE_URL must be your HTTPS Project URL (https://xxxx.supabase.co), not a postgres:// string.';
+        console.warn('[Store]', this.supabaseInitError);
+      } else {
+        try {
+          this.supabase = createClient(supabaseUrl, supabaseKey);
+          console.log('[Store] Supabase client initialized for persistence.');
+        } catch (err: any) {
+          this.supabaseInitError = err?.message || 'Supabase client init failed';
+          console.warn('[Store] Supabase init failed, using in-memory store:', err);
+        }
       }
     } else {
+      this.supabaseInitError = 'Missing SUPABASE_URL or SUPABASE_SERVICE_KEY environment variable.';
       console.log('[Store] Running with fast in-memory store (Supabase optional).');
     }
   }
 
   public getSupabaseClient(): SupabaseClient | null {
     return this.supabase;
+  }
+
+  public getSupabaseInitError(): string | null {
+    return this.supabaseInitError;
   }
 
   // Session management

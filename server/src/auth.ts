@@ -184,10 +184,39 @@ export function createAuthRouter(): Router {
   });
 
   // Safe auth persistence status check (no PII or secrets exposed)
-  router.get('/status', (_req: Request, res: Response) => {
-    res.json({
-      persistence: store.getSupabaseClient() ? 'supabase' : 'memory',
-    });
+  router.get('/status', async (_req: Request, res: Response) => {
+    const supabase = store.getSupabaseClient();
+    if (!supabase) {
+      return res.json({
+        persistence: 'memory',
+        tableReady: false,
+        hint: store.getSupabaseInitError() || 'Add SUPABASE_URL and SUPABASE_SERVICE_KEY in Render Environment.',
+      });
+    }
+
+    try {
+      const { error, count } = await supabase
+        .from('mingleo_users')
+        .select('id', { count: 'exact', head: true });
+      if (error) {
+        return res.json({
+          persistence: 'supabase',
+          tableReady: false,
+          hint: `Supabase connected, but table check failed (${error.message}). Run server/supabase-schema.sql in Supabase SQL Editor and use SUPABASE_SERVICE_KEY.`,
+        });
+      }
+      return res.json({
+        persistence: 'supabase',
+        tableReady: true,
+        userCount: count ?? 0,
+      });
+    } catch (err: any) {
+      return res.json({
+        persistence: 'supabase',
+        tableReady: false,
+        hint: err?.message || 'Supabase query failed.',
+      });
+    }
   });
 
   // Admin-protected registered users listing (never exposes password hashes)
