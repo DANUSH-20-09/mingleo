@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Mail, Lock, User, Eye, EyeOff, ArrowRight, AlertCircle } from 'lucide-react';
+import { Mail, Lock, User, Eye, EyeOff, ArrowRight, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
 import { MingleoLogo } from './MingleoLogo';
 import { useAuth } from '../context/AuthContext';
 
 export const AuthPage: React.FC = () => {
-  const { googleClientId, login, signup, loginWithGoogle } = useAuth();
+  const { googleClientId, login, signup, loginWithGoogle, resendVerification, verifyEmail } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [name, setName] = useState('');
@@ -12,9 +12,81 @@ export const AuthPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isResending, setIsResending] = useState(false);
+  const [isVerifyingLink, setIsVerifyingLink] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
 
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashStr = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : '';
+    const hashParams = new URLSearchParams(hashStr);
+
+    const verifyToken = searchParams.get('verify_token');
+    const queryEmail = searchParams.get('email');
+    const tokenHash = searchParams.get('token_hash');
+    const queryType = searchParams.get('type') || hashParams.get('type') || undefined;
+    const accessToken = hashParams.get('access_token');
+    const verifiedFlag = searchParams.get('verified');
+    const verifyError = searchParams.get('verify_error') || hashParams.get('error_description');
+
+    if (verifiedFlag === '1') {
+      window.history.replaceState({}, '', window.location.pathname);
+      setMode('login');
+      if (queryEmail) setEmail(queryEmail);
+      setUnverifiedEmail(null);
+      setErrorMsg(null);
+      setInfoMsg('Email verified successfully! You can now log in.');
+      return;
+    }
+
+    if (verifyError) {
+      window.history.replaceState({}, '', window.location.pathname);
+      setMode('login');
+      if (queryEmail) {
+        setEmail(queryEmail);
+        setUnverifiedEmail(queryEmail);
+      }
+      setInfoMsg(null);
+      setErrorMsg(verifyError);
+      return;
+    }
+
+    if ((verifyToken && queryEmail) || tokenHash || accessToken) {
+      window.history.replaceState({}, '', window.location.pathname);
+      if (queryEmail) setEmail(queryEmail);
+      setIsVerifyingLink(true);
+      setErrorMsg(null);
+      setInfoMsg(null);
+
+      verifyEmail({
+        token: verifyToken || undefined,
+        email: queryEmail || undefined,
+        accessToken: accessToken || undefined,
+        tokenHash: tokenHash || undefined,
+        type: queryType,
+      })
+        .then(res => {
+          setMode('login');
+          if (res.email) setEmail(res.email);
+          setUnverifiedEmail(null);
+          setErrorMsg(null);
+          setInfoMsg(res.message || 'Email verified successfully! You can now log in.');
+        })
+        .catch((err: any) => {
+          setMode('login');
+          if (queryEmail) setUnverifiedEmail(queryEmail);
+          setInfoMsg(null);
+          setErrorMsg(err?.message || 'Verification link is invalid or expired.');
+        })
+        .finally(() => {
+          setIsVerifyingLink(false);
+        });
+    }
+  }, [verifyEmail]);
 
   useEffect(() => {
     if (!googleClientId || !googleBtnRef.current) return;
@@ -78,6 +150,7 @@ export const AuthPage: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setInfoMsg(null);
     if (mode === 'signup' && name.trim().length < 2) {
       setErrorMsg('Please enter a display name (at least 2 characters).');
       return;
@@ -89,14 +162,45 @@ export const AuthPage: React.FC = () => {
     setIsSubmitting(true);
     try {
       if (mode === 'signup') {
-        await signup(name.trim(), email.trim(), password);
+        const res = await signup(name.trim(), email.trim(), password);
+        setUnverifiedEmail(res.email);
+        setEmail(res.email);
+        setPassword('');
+        setMode('login');
+        setInfoMsg(res.message);
       } else {
         await login(email.trim(), password);
       }
     } catch (err: any) {
       setErrorMsg(err?.message || 'Authentication failed. Please try again.');
+      if (err?.requiresVerification) {
+        setUnverifiedEmail(err?.email || email.trim().toLowerCase());
+      } else {
+        setUnverifiedEmail(null);
+      }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    const targetEmail = (unverifiedEmail || email).trim();
+    if (!targetEmail) {
+      setErrorMsg('Please enter your email address first.');
+      return;
+    }
+    setIsResending(true);
+    setErrorMsg(null);
+    try {
+      const res = await resendVerification(targetEmail);
+      setInfoMsg(res.message);
+      if (res.alreadyVerified) {
+        setUnverifiedEmail(null);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not resend verification email.');
+    } finally {
+      setIsResending(false);
     }
   };
 
@@ -152,6 +256,7 @@ export const AuthPage: React.FC = () => {
               setMode('signup');
               setShowPassword(false);
               setErrorMsg(null);
+              setInfoMsg(null);
             }}
             className={`py-2 rounded-lg transition-all ${
               mode === 'signup'
@@ -163,10 +268,50 @@ export const AuthPage: React.FC = () => {
           </button>
         </div>
 
+        {isVerifyingLink && (
+          <div className="p-3 rounded-xl bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-xs flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-cyan-400 animate-spin shrink-0" />
+            <span>Verifying your email address...</span>
+          </div>
+        )}
+
+        {infoMsg && (
+          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs space-y-2">
+            <div className="flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span>{infoMsg}</span>
+            </div>
+            {unverifiedEmail && (
+              <button
+                type="button"
+                disabled={isResending}
+                onClick={handleResendVerification}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-100 font-semibold text-[11px] transition-colors disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
+                <span>{isResending ? 'Sending...' : 'Resend Verification Email'}</span>
+              </button>
+            )}
+          </div>
+        )}
+
         {errorMsg && (
-          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <span>{errorMsg}</span>
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs space-y-2">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+            {unverifiedEmail && (
+              <button
+                type="button"
+                disabled={isResending}
+                onClick={handleResendVerification}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 font-semibold text-[11px] transition-colors disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
+                <span>{isResending ? 'Sending...' : 'Resend Verification Email'}</span>
+              </button>
+            )}
           </div>
         )}
 

@@ -7,6 +7,25 @@ export interface AuthUser {
   email: string;
   avatar?: string;
   provider: 'email' | 'google';
+  emailVerified?: boolean;
+}
+
+export interface SignupResult {
+  requiresVerification: boolean;
+  email: string;
+  message: string;
+}
+
+export class AuthRequestError extends Error {
+  requiresVerification?: boolean;
+  email?: string;
+
+  constructor(message: string, opts?: { requiresVerification?: boolean; email?: string }) {
+    super(message);
+    this.name = 'AuthRequestError';
+    this.requiresVerification = opts?.requiresVerification;
+    this.email = opts?.email;
+  }
 }
 
 interface AuthContextType {
@@ -14,38 +33,43 @@ interface AuthContextType {
   token: string | null;
   isAuthenticated: boolean;
   googleClientId: string;
-  signup: (name: string, email: string, password: string) => Promise<void>;
+  signup: (name: string, email: string, password: string) => Promise<SignupResult>;
   login: (email: string, password: string) => Promise<void>;
   loginWithGoogle: (credential: string) => Promise<void>;
+  resendVerification: (email: string) => Promise<{ sent?: boolean; alreadyVerified?: boolean; email?: string; message: string }>;
+  verifyEmail: (params: {
+    token?: string;
+    email?: string;
+    accessToken?: string;
+    tokenHash?: string;
+    type?: string;
+  }) => Promise<{ verified: boolean; email?: string; message: string }>;
   logout: () => void;
 }
 
 const AUTH_STORAGE_KEY = 'mingleo_auth_session';
+const UNVERIFIED_LOGIN_ERROR = 'Please verify your email before logging in.';
 
 const AuthContext = createContext<AuthContextType | null>(null);
+const inFlightVerifyRequests = new Map<string, Promise<{ verified: boolean; email?: string; message: string }>>();
+
+function readStoredVerifiedSession(): { token: string; user: AuthUser } | null {
+  try {
+    const raw = localStorage.getItem(AUTH_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.token && parsed?.user && parsed.user.emailVerified === true) {
+      return { token: parsed.token, user: parsed.user };
+    }
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch {}
+  return null;
+}
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<AuthUser | null>(() => {
-    try {
-      const raw = localStorage.getItem(AUTH_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return parsed?.user || null;
-      }
-    } catch {}
-    return null;
-  });
+  const [user, setUser] = useState<AuthUser | null>(() => readStoredVerifiedSession()?.user || null);
 
-  const [token, setToken] = useState<string | null>(() => {
-    try {
-      const raw = localStorage.getItem(AUTH_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        return parsed?.token || null;
-      }
-    } catch {}
-    return null;
-  });
+  const [token, setToken] = useState<string | null>(() => readStoredVerifiedSession()?.token || null);
 
   const [googleClientId, setGoogleClientId] = useState<string>(() => {
     return ((import.meta as any).env?.VITE_GOOGLE_CLIENT_ID || '').trim();
@@ -94,14 +118,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signal: controller.signal,
       })
         .then(async res => {
-          if (res.status === 401) {
+          if (res.status === 401 || res.status === 403) {
             logout();
             return;
           }
           if (res.ok) {
             const data = await res.json().catch(() => null);
-            if (data?.user) {
-              setUser(data.user);
+            if (data?.user && data.user.emailVerified === true) {
+              saveSession(startupToken, data.user);
+            } else {
+              logout();
             }
           }
         })
@@ -109,7 +135,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     return () => controller.abort();
-  }, [logout]);
+  }, [logout, saveSession]);
 
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
@@ -121,8 +147,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       try {
         const parsed = JSON.parse(e.newValue);
-        setToken(parsed?.token || null);
-        setUser(parsed?.user || null);
+        if (parsed?.token && parsed?.user && parsed.user.emailVerified === true) {
+          setToken(parsed.token);
+          setUser(parsed.user);
+        } else {
+          setToken(null);
+          setUser(null);
+        }
       } catch {
         setToken(null);
         setUser(null);
@@ -141,9 +172,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signup = useCallback(
-    async (name: string, email: string, password: string) => {
+    async (name: string, email: string, password: string): Promise<SignupResult> => {
       const trimmedName = name.trim();
-      const trimmedEmail = email.trim();
+      const trimmedEmail = email.trim().toLowerCase();
       if (trimmedName.length < 2) {
         throw new Error('Please enter a display name (at least 2 characters).');
       }
@@ -158,24 +189,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       const data = await parseJsonSafe(res);
       if (!res.ok) {
-        throw new Error(data?.error || `Could not create account (HTTP ${res.status}).`);
+        throw new AuthRequestError(data?.error || `Could not create account (HTTP ${res.status}).`, {
+          requiresVerification: Boolean(data?.requiresVerification),
+          email: data?.email || trimmedEmail,
+        });
       }
-      saveSession(data.token, data.user);
+      return {
+        requiresVerification: true,
+        email: data?.email || trimmedEmail,
+        message:
+          data?.message ||
+          'Verification email sent! Please check your inbox and verify your email before logging in.',
+      };
     },
-    [saveSession]
+    []
   );
 
   const login = useCallback(
     async (email: string, password: string) => {
+      const normalizedEmail = email.trim().toLowerCase();
       const apiBase = resolveApiBaseUrl();
       const res = await fetch(`${apiBase}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({ email: normalizedEmail, password }),
       });
       const data = await parseJsonSafe(res);
       if (!res.ok) {
-        throw new Error(data?.error || `Invalid email or password (HTTP ${res.status}).`);
+        throw new AuthRequestError(data?.error || `Invalid email or password (HTTP ${res.status}).`, {
+          requiresVerification: Boolean(data?.requiresVerification) || res.status === 403,
+          email: data?.email || normalizedEmail,
+        });
+      }
+      if (!data?.token || data?.user?.emailVerified !== true) {
+        throw new AuthRequestError(UNVERIFIED_LOGIN_ERROR, {
+          requiresVerification: true,
+          email: data?.user?.email || normalizedEmail,
+        });
       }
       saveSession(data.token, data.user);
     },
@@ -194,9 +244,74 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!res.ok) {
         throw new Error(data?.error || `Google Sign-In failed (HTTP ${res.status}).`);
       }
-      saveSession(data.token, data.user);
+      saveSession(data.token, { ...data.user, emailVerified: true });
     },
     [saveSession]
+  );
+
+  const resendVerification = useCallback(async (email: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new Error('Please enter your email address first.');
+    }
+    const apiBase = resolveApiBaseUrl();
+    const res = await fetch(`${apiBase}/api/auth/resend-verification`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: normalizedEmail }),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) {
+      throw new Error(data?.error || `Could not resend verification email (HTTP ${res.status}).`);
+    }
+    return {
+      sent: Boolean(data?.sent),
+      alreadyVerified: Boolean(data?.alreadyVerified),
+      email: data?.email || normalizedEmail,
+      message: data?.message || 'Verification email resent! Please check your inbox.',
+    };
+  }, []);
+
+  const verifyEmail = useCallback(
+    async (params: {
+      token?: string;
+      email?: string;
+      accessToken?: string;
+      tokenHash?: string;
+      type?: string;
+    }) => {
+      const key = JSON.stringify(params);
+      const existingPromise = inFlightVerifyRequests.get(key);
+      if (existingPromise) {
+        return existingPromise;
+      }
+
+      const promise = (async () => {
+        const apiBase = resolveApiBaseUrl();
+        const res = await fetch(`${apiBase}/api/auth/verify-email`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok) {
+          throw new Error(data?.error || `Email verification failed (HTTP ${res.status}).`);
+        }
+        return {
+          verified: Boolean(data?.verified),
+          email: data?.email,
+          message: data?.message || 'Email verified successfully! You can now log in.',
+        };
+      })();
+
+      inFlightVerifyRequests.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        setTimeout(() => inFlightVerifyRequests.delete(key), 30_000);
+      }
+    },
+    []
   );
 
   return (
@@ -204,11 +319,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         token,
-        isAuthenticated: !!user && !!token,
+        isAuthenticated: Boolean(user && token && user.emailVerified === true),
         googleClientId,
         signup,
         login,
         loginWithGoogle,
+        resendVerification,
+        verifyEmail,
         logout,
       }}
     >

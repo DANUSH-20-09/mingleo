@@ -2,6 +2,7 @@ import React, { createContext, useContext, useEffect, useState, useRef, useCallb
 import { io, Socket } from 'socket.io-client';
 import { SupportedLanguage, ChatMessage, ModerationWarning } from '../types';
 import { setDynamicIceServers } from '../config/constants';
+import { useAuth } from './AuthContext';
 import { useSafety } from './SafetyContext';
 import { SoundEffects } from '../utils/soundEffects';
 
@@ -51,6 +52,7 @@ const LANGUAGE_KEY = 'vibeconnect_pref_lang';
 const SERVER_URL_KEY = 'vibeconnect_server_url';
 
 export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { token, isAuthenticated, logout } = useAuth();
   const { setWarning, blockUser } = useSafety();
 
   const [guestId] = useState<string>(() => {
@@ -148,6 +150,16 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   useEffect(() => {
+    if (!isAuthenticated || !token) {
+      socketRef.current = null;
+      setSocket(null);
+      setIsConnected(false);
+      setIsSearching(false);
+      matchDataRef.current = null;
+      setMatchData(null);
+      return;
+    }
+
     // Determine backend URL (custom configured URL, direct port 5001 in dev/local network, or origin in prod)
     const isLocal = window.location.hostname === 'localhost' ||
                     window.location.hostname === '127.0.0.1' ||
@@ -166,6 +178,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         : (import.meta as any).env?.VITE_SERVER_URL || serverUrlState || window.location.origin);
 
     const socketInstance = io(resolvedServerUrl, {
+      auth: { token },
       transports: ['websocket', 'polling'],
       reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
@@ -185,8 +198,11 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       });
     });
 
-    socketInstance.on('connect_error', () => {
+    socketInstance.on('connect_error', (err: any) => {
       setIsConnected(false);
+      if (err?.message === 'Please verify your email before logging in.') {
+        logout();
+      }
     });
 
     socketInstance.on('disconnect', () => {
@@ -317,7 +333,7 @@ export const SocketProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       controller.abort();
       socketInstance.disconnect();
     };
-  }, [guestId, serverUrlState]);
+  }, [guestId, serverUrlState, token, isAuthenticated, logout]);
 
   const startSearch = useCallback(() => {
     setMatchData(null);

@@ -79,7 +79,7 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
   before(async () => {
     serverProc = spawn('node', ['dist/index.js'], {
       cwd: serverDir,
-      env: { ...process.env, PORT: String(TEST_PORT), ADMIN_KEY },
+      env: { ...process.env, PORT: String(TEST_PORT), ADMIN_KEY, MINGLEO_TEST_EMAIL_CAPTURE: '1' },
       stdio: 'ignore',
     });
     await waitForServer(BASE_URL);
@@ -122,7 +122,33 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(valid.status, 200);
   });
 
-  test('Auth signup, validation, duplicate rejection, login, and /me verification', async () => {
+  async function signupVerifyAndLogin(name, email, password) {
+    const signupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, email, password }),
+    });
+    assert.equal(signupRes.status, 201);
+    const captureRes = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent(email)}`);
+    assert.equal(captureRes.status, 200);
+    const { verificationUrl } = await captureRes.json();
+    const parsedUrl = new URL(verificationUrl);
+    const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: parsedUrl.searchParams.get('verify_token'), email }),
+    });
+    assert.equal(verifyRes.status, 200);
+    const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    assert.equal(loginRes.status, 200);
+    return loginRes.json();
+  }
+
+  test('Auth signup, mandatory email verification, resend, blocked unverified login, login, and /me verification', async () => {
     const badSpaces = await fetch(`${BASE_URL}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -136,9 +162,9 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
       body: JSON.stringify({ name: 'Tester', email: 'tester@mingleo.dev', password: 'Password123!' }),
     });
     assert.equal(signupRes.status, 201);
-    const { token, user } = await signupRes.json();
-    assert.equal(user.name, 'Tester');
-    assert.ok(token);
+    const signupJson = await signupRes.json();
+    assert.equal(signupJson.requiresVerification, true);
+    assert.equal(signupJson.token, undefined);
 
     const dupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
       method: 'POST',
@@ -154,12 +180,70 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     });
     assert.equal(wrongPass.status, 401);
 
+    // Unverified login MUST be blocked with exact message
+    const unverifiedLogin = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', password: 'Password123!' }),
+    });
+    assert.equal(unverifiedLogin.status, 403);
+    const unverifiedJson = await unverifiedLogin.json();
+    assert.equal(unverifiedJson.error, 'Please verify your email before logging in.');
+    assert.equal(unverifiedJson.requiresVerification, true);
+
+    // Resend verification email replaces initial token cleanly
+    const capture1 = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
+    const firstMail = await capture1.json();
+    const firstToken = new URL(firstMail.verificationUrl).searchParams.get('verify_token');
+    assert.ok(firstToken);
+
+    const resendRes = await fetch(`${BASE_URL}/api/auth/resend-verification`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev' }),
+    });
+    assert.equal(resendRes.status, 200);
+
+    const capture2 = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
+    const secondMail = await capture2.json();
+    const secondToken = new URL(secondMail.verificationUrl).searchParams.get('verify_token');
+    assert.ok(secondToken);
+    assert.notEqual(secondToken, firstToken);
+
+    // Old token invalidated by resend; new token succeeds
+    const oldVerifyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: firstToken, email: 'tester@mingleo.dev' }),
+    });
+    assert.equal(oldVerifyRes.status, 400);
+
+    const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: secondToken, email: 'tester@mingleo.dev' }),
+    });
+    assert.equal(verifyRes.status, 200);
+
+    // Now login succeeds
+    const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', password: 'Password123!' }),
+    });
+    assert.equal(loginRes.status, 200);
+    const { token, user } = await loginRes.json();
+    assert.equal(user.name, 'Tester');
+    assert.equal(user.emailVerified, true);
+    assert.ok(token);
+
     const meRes = await fetch(`${BASE_URL}/api/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(meRes.status, 200);
     const meJson = await meRes.json();
     assert.equal(meJson.user.email, 'tester@mingleo.dev');
+    assert.equal(meJson.user.emailVerified, true);
 
     const badMe = await fetch(`${BASE_URL}/api/auth/me`, {
       headers: { Authorization: 'Bearer invalid.token.sig' },
@@ -181,13 +265,28 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     const usersJson = await adminUsers.json();
     assert.equal(usersJson.count, 1);
     assert.equal(usersJson.users[0].email, 'tester@mingleo.dev');
+    assert.equal(usersJson.users[0].emailVerified, true);
     assert.equal(usersJson.users[0].passwordHash, undefined);
   });
 
-  test('Socket.IO strict language matching, WebRTC relay authorization, chat moderation & skip', async () => {
-    const sockA = io(BASE_URL, { transports: ['websocket'] });
-    const sockB = io(BASE_URL, { transports: ['websocket'] });
-    const sockC = io(BASE_URL, { transports: ['websocket'] });
+  test('Socket.IO rejects unauthenticated connections and supports verified strict matching, relay & skip', async () => {
+    const unauthSock = io(BASE_URL, { transports: ['websocket'], reconnection: false });
+    const unauthErr = await new Promise(resolve => {
+      unauthSock.on('connect_error', err => resolve(err));
+      unauthSock.on('connect', () => resolve(null));
+    });
+    unauthSock.disconnect();
+    assert.ok(unauthErr, 'Unauthenticated socket must be rejected');
+
+    const [uA, uB, uC] = await Promise.all([
+      signupVerifyAndLogin('Alice', 'alice@mingleo.dev', 'Password123!'),
+      signupVerifyAndLogin('Bob', 'bob@mingleo.dev', 'Password123!'),
+      signupVerifyAndLogin('Charlie', 'charlie@mingleo.dev', 'Password123!'),
+    ]);
+
+    const sockA = io(BASE_URL, { auth: { token: uA.token }, transports: ['websocket'] });
+    const sockB = io(BASE_URL, { auth: { token: uB.token }, transports: ['websocket'] });
+    const sockC = io(BASE_URL, { auth: { token: uC.token }, transports: ['websocket'] });
 
     await Promise.all([
       new Promise(r => sockA.on('connect', r)),

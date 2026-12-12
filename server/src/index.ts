@@ -5,7 +5,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import { Matchmaker } from './matchmaker';
 import { setupSignaling } from './signaling';
-import { createAuthRouter } from './auth';
+import { createAuthRouter, UNVERIFIED_LOGIN_MESSAGE, verifyVerifiedSession } from './auth';
 import { store } from './store';
 import { analyzeTextContent } from './moderation';
 import { SUPPORTED_LANGUAGES } from './types';
@@ -47,6 +47,38 @@ const io = new Server(server, {
   pingTimeout: 20000,
   pingInterval: 10000,
   transports: ['websocket', 'polling']
+});
+
+// Enforce authenticated & email-verified sessions for Socket.IO signaling and chat
+io.use(async (socket, next) => {
+  try {
+    const authToken =
+      typeof socket.handshake.auth?.token === 'string'
+        ? socket.handshake.auth.token
+        : '';
+    const headerAuth = String(socket.handshake.headers?.authorization || '');
+    const bearerToken = headerAuth.startsWith('Bearer ') ? headerAuth.slice(7).trim() : '';
+    const token = (authToken || bearerToken).trim();
+
+    if (!token) {
+      return next(new Error(UNVERIFIED_LOGIN_MESSAGE));
+    }
+
+    const user = await verifyVerifiedSession(token);
+    if (!user) {
+      return next(new Error(UNVERIFIED_LOGIN_MESSAGE));
+    }
+
+    socket.data.authUser = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      emailVerified: true,
+    };
+    return next();
+  } catch {
+    return next(new Error('Authentication failed.'));
+  }
 });
 
 // Initialize Strict Language Matchmaker

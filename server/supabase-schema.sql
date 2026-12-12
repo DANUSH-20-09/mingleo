@@ -8,9 +8,19 @@ create table if not exists public.mingleo_users (
   avatar text,
   provider text not null default 'email',
   password_hash text,
+  email_verified boolean not null default false,
+  verification_token_hash text,
+  verification_expires_at bigint,
+  verification_sent_at bigint,
   created_at bigint not null,
   last_login_at bigint not null
 );
+
+alter table public.mingleo_users
+  add column if not exists email_verified boolean not null default false,
+  add column if not exists verification_token_hash text,
+  add column if not exists verification_expires_at bigint,
+  add column if not exists verification_sent_at bigint;
 
 create index if not exists idx_mingleo_users_created_at
   on public.mingleo_users (created_at desc);
