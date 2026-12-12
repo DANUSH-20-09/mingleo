@@ -1,7 +1,9 @@
-# VibeConnect 🚀
-### Premium Omegle-Style Random Video Chat with Strict Language Matching & Multilingual AI Moderation
+# Mingleo 🚀
+### Omegle-Style Random Video Chat with Strict Language Matching & Multilingual AI Moderation
 
-VibeConnect is a modern, fully functional real-time random video chat application built with **React, TypeScript, Tailwind CSS, Framer Motion, Node.js, Socket.IO, and WebRTC**.
+> **🌐 Live Website:** **[https://mingleo.netlify.app](https://mingleo.netlify.app)** — Direct access link for all users.
+
+Mingleo (formerly VibeConnect) is a real-time random video chat application built with **React, TypeScript, Tailwind CSS, Framer Motion, Node.js, Socket.IO, and WebRTC**.
 
 ---
 

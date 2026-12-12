@@ -16,8 +16,12 @@ const app = express();
 const server = http.createServer(app);
 
 // CORS configuration for local dev and production domains
+const PUBLIC_APP_URL = (process.env.CLIENT_APP_URL || 'https://mingleo.netlify.app').trim();
 const allowedOrigins = [
+  PUBLIC_APP_URL,
+  'https://mingleo.netlify.app',
   'http://localhost:5173',
+  'http://localhost:4173',
   'http://localhost:3000',
   'http://127.0.0.1:5173',
   process.env.CLIENT_ORIGIN || '*'
@@ -50,6 +54,13 @@ const matchmaker = new Matchmaker(io);
 
 // Setup Socket signaling and real-time moderation
 setupSignaling(io, matchmaker);
+
+// Root route returns HTTP 200 (for Render health checks) and directs browser visitors to Mingleo
+app.get('/', (_req: Request, res: Response) => {
+  res.status(200).send(
+    `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${PUBLIC_APP_URL}"><title>Mingleo</title></head><body style="font-family:sans-serif;background:#070b14;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><p>Redirecting to <a href="${PUBLIC_APP_URL}" style="color:#22d3ee">${PUBLIC_APP_URL}</a>...</p></div><script>window.location.replace(${JSON.stringify(PUBLIC_APP_URL)});</script></body></html>`
+  );
+});
 
 // Health check endpoint
 app.get('/api/health', (_req: Request, res: Response) => {
