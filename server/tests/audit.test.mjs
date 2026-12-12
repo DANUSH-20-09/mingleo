@@ -131,12 +131,12 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(signupRes.status, 201);
     const captureRes = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent(email)}`);
     assert.equal(captureRes.status, 200);
-    const { verificationUrl } = await captureRes.json();
-    const parsedUrl = new URL(verificationUrl);
-    const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
+    const { otp } = await captureRes.json();
+    assert.match(otp, /^\d{6}$/);
+    const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: parsedUrl.searchParams.get('verify_token'), email }),
+      body: JSON.stringify({ email, otp, purpose: 'verify' }),
     });
     assert.equal(verifyRes.status, 200);
     const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
@@ -148,7 +148,7 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     return loginRes.json();
   }
 
-  test('Auth signup, mandatory email verification, resend, blocked unverified login, login, and /me verification', async () => {
+  test('Auth signup, 6-digit OTP verification, resend, blocked unverified login, OTP login, and /me verification', async () => {
     const badSpaces = await fetch(`${BASE_URL}/api/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -164,6 +164,7 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(signupRes.status, 201);
     const signupJson = await signupRes.json();
     assert.equal(signupJson.requiresVerification, true);
+    assert.equal(signupJson.verificationMethod, 'otp');
     assert.equal(signupJson.token, undefined);
 
     const dupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
@@ -191,12 +192,20 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(unverifiedJson.error, 'Please verify your email before logging in.');
     assert.equal(unverifiedJson.requiresVerification, true);
 
-    // Resend verification email replaces initial token cleanly
+    // Inspect first OTP and test wrong OTP rejection
     const capture1 = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
     const firstMail = await capture1.json();
-    const firstToken = new URL(firstMail.verificationUrl).searchParams.get('verify_token');
-    assert.ok(firstToken);
+    assert.match(firstMail.otp, /^\d{6}$/);
 
+    const wrongOtpCode = firstMail.otp === '000000' ? '111111' : '000000';
+    const wrongOtpRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', otp: wrongOtpCode, purpose: 'verify' }),
+    });
+    assert.equal(wrongOtpRes.status, 400);
+
+    // Resend verification OTP
     const resendRes = await fetch(`${BASE_URL}/api/auth/resend-verification`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -206,26 +215,17 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
 
     const capture2 = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
     const secondMail = await capture2.json();
-    const secondToken = new URL(secondMail.verificationUrl).searchParams.get('verify_token');
-    assert.ok(secondToken);
-    assert.notEqual(secondToken, firstToken);
+    assert.match(secondMail.otp, /^\d{6}$/);
 
-    // Old token invalidated by resend; new token succeeds
-    const oldVerifyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
+    // Verify with latest 6-digit OTP succeeds
+    const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: firstToken, email: 'tester@mingleo.dev' }),
-    });
-    assert.equal(oldVerifyRes.status, 400);
-
-    const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token: secondToken, email: 'tester@mingleo.dev' }),
+      body: JSON.stringify({ email: 'tester@mingleo.dev', otp: secondMail.otp, purpose: 'verify' }),
     });
     assert.equal(verifyRes.status, 200);
 
-    // Now login succeeds
+    // Password login now succeeds
     const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -236,6 +236,25 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(user.name, 'Tester');
     assert.equal(user.emailVerified, true);
     assert.ok(token);
+
+    // Email OTP passwordless login also succeeds
+    const reqOtpRes = await fetch(`${BASE_URL}/api/auth/request-login-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev' }),
+    });
+    assert.equal(reqOtpRes.status, 200);
+    const capture3 = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
+    const loginOtpMail = await capture3.json();
+    const verifyLoginOtpRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'tester@mingleo.dev', otp: loginOtpMail.otp, purpose: 'login' }),
+    });
+    assert.equal(verifyLoginOtpRes.status, 200);
+    const otpLoginJson = await verifyLoginOtpRes.json();
+    assert.ok(otpLoginJson.token);
+    assert.equal(otpLoginJson.user.emailVerified, true);
 
     const meRes = await fetch(`${BASE_URL}/api/auth/me`, {
       headers: { Authorization: `Bearer ${token}` },

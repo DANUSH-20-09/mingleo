@@ -18,12 +18,17 @@ export interface SignupResult {
 
 export class AuthRequestError extends Error {
   requiresVerification?: boolean;
+  otpEligible?: boolean;
   email?: string;
 
-  constructor(message: string, opts?: { requiresVerification?: boolean; email?: string }) {
+  constructor(
+    message: string,
+    opts?: { requiresVerification?: boolean; otpEligible?: boolean; email?: string }
+  ) {
     super(message);
     this.name = 'AuthRequestError';
     this.requiresVerification = opts?.requiresVerification;
+    this.otpEligible = opts?.otpEligible;
     this.email = opts?.email;
   }
 }
@@ -35,8 +40,17 @@ interface AuthContextType {
   googleClientId: string;
   signup: (name: string, email: string, password: string) => Promise<SignupResult>;
   login: (email: string, password: string) => Promise<void>;
+  requestLoginOtp: (email: string) => Promise<{ sent: boolean; email: string; message: string }>;
+  verifyOtp: (params: {
+    email: string;
+    otp: string;
+    purpose?: 'verify' | 'login';
+  }) => Promise<{ verified: boolean; email?: string; message: string }>;
   loginWithGoogle: (credential: string) => Promise<void>;
-  resendVerification: (email: string) => Promise<{ sent?: boolean; alreadyVerified?: boolean; email?: string; message: string }>;
+  resendVerification: (
+    email: string,
+    purpose?: 'verify' | 'login'
+  ) => Promise<{ sent?: boolean; alreadyVerified?: boolean; email?: string; message: string }>;
   verifyEmail: (params: {
     token?: string;
     email?: string;
@@ -218,6 +232,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!res.ok) {
         throw new AuthRequestError(data?.error || `Invalid email or password (HTTP ${res.status}).`, {
           requiresVerification: Boolean(data?.requiresVerification) || res.status === 403,
+          otpEligible: Boolean(data?.otpEligible),
           email: data?.email || normalizedEmail,
         });
       }
@@ -228,6 +243,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       }
       saveSession(data.token, data.user);
+    },
+    [saveSession]
+  );
+
+  const requestLoginOtp = useCallback(async (email: string) => {
+    const normalizedEmail = email.trim().toLowerCase();
+    if (!normalizedEmail) {
+      throw new Error('Please enter your email address.');
+    }
+    const apiBase = resolveApiBaseUrl();
+    const res = await fetch(`${apiBase}/api/auth/request-login-otp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: normalizedEmail }),
+    });
+    const data = await parseJsonSafe(res);
+    if (!res.ok) {
+      throw new Error(data?.error || `Could not send login OTP (HTTP ${res.status}).`);
+    }
+    return {
+      sent: Boolean(data?.sent),
+      email: data?.email || normalizedEmail,
+      message: data?.message || 'Login OTP sent! Enter the 6-digit code sent to your email.',
+    };
+  }, []);
+
+  const verifyOtp = useCallback(
+    async ({ email, otp, purpose = 'verify' }: { email: string; otp: string; purpose?: 'verify' | 'login' }) => {
+      const normalizedEmail = email.trim().toLowerCase();
+      const cleanedOtp = otp.trim().replace(/\s+/g, '');
+      const apiBase = resolveApiBaseUrl();
+      const res = await fetch(`${apiBase}/api/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, otp: cleanedOtp, purpose }),
+      });
+      const data = await parseJsonSafe(res);
+      if (!res.ok) {
+        throw new Error(data?.error || `Invalid or expired OTP code (HTTP ${res.status}).`);
+      }
+      if (purpose === 'login' && data?.token && data?.user?.emailVerified === true) {
+        saveSession(data.token, data.user);
+      }
+      return {
+        verified: Boolean(data?.verified),
+        email: data?.email || normalizedEmail,
+        message: data?.message || 'Email verified successfully! You can now log in.',
+      };
     },
     [saveSession]
   );
@@ -249,7 +312,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [saveSession]
   );
 
-  const resendVerification = useCallback(async (email: string) => {
+  const resendVerification = useCallback(async (email: string, purpose: 'verify' | 'login' = 'verify') => {
     const normalizedEmail = email.trim().toLowerCase();
     if (!normalizedEmail) {
       throw new Error('Please enter your email address first.');
@@ -258,7 +321,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const res = await fetch(`${apiBase}/api/auth/resend-verification`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: normalizedEmail }),
+      body: JSON.stringify({ email: normalizedEmail, purpose }),
     });
     const data = await parseJsonSafe(res);
     if (!res.ok) {
@@ -268,7 +331,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sent: Boolean(data?.sent),
       alreadyVerified: Boolean(data?.alreadyVerified),
       email: data?.email || normalizedEmail,
-      message: data?.message || 'Verification email resent! Please check your inbox.',
+      message: data?.message || 'Verification OTP resent! Check your email for the 6-digit code.',
     };
   }, []);
 
@@ -323,6 +386,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         googleClientId,
         signup,
         login,
+        requestLoginOtp,
+        verifyOtp,
         loginWithGoogle,
         resendVerification,
         verifyEmail,

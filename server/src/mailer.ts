@@ -3,7 +3,8 @@ import nodemailer from 'nodemailer';
 export interface VerificationEmailPayload {
   to: string;
   name: string;
-  verificationUrl: string;
+  otp: string;
+  purpose?: 'verify' | 'login';
 }
 
 export interface EmailSendResult {
@@ -16,7 +17,8 @@ export interface EmailSendResult {
 export interface CapturedVerificationEmail {
   to: string;
   subject: string;
-  verificationUrl: string;
+  otp: string;
+  purpose: 'verify' | 'login';
   sentAt: number;
 }
 
@@ -40,18 +42,31 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function buildVerificationEmailContent(payload: VerificationEmailPayload) {
+function buildOtpEmailContent(payload: VerificationEmailPayload) {
+  const purpose: 'verify' | 'login' = payload.purpose === 'login' ? 'login' : 'verify';
   const safeName = escapeHtml(payload.name || 'there');
-  const safeUrl = escapeHtml(payload.verificationUrl);
-  const subject = 'Verify your Mingleo email address';
+  const safeOtp = escapeHtml(payload.otp);
+  const subject =
+    purpose === 'login'
+      ? 'Your Mingleo login verification code'
+      : 'Your Mingleo email verification code';
+
+  const heading = purpose === 'login' ? 'Your Mingleo Login OTP' : 'Verify Your Email Address';
+  const intro =
+    purpose === 'login'
+      ? `Hi ${safeName}, enter the 6-digit one-time verification code below to sign in to Mingleo:`
+      : `Hi ${safeName}, thanks for signing up for Mingleo! Enter the 6-digit OTP code below to verify your email address:`;
+
   const text = [
     `Hi ${payload.name || 'there'},`,
     '',
-    'Thanks for signing up for Mingleo! Please verify your email address before logging in by opening the link below:',
+    purpose === 'login'
+      ? 'Use the following 6-digit OTP code to sign in to your Mingleo account:'
+      : 'Use the following 6-digit OTP code to verify your Mingleo email address:',
     '',
-    payload.verificationUrl,
+    `OTP Code: ${payload.otp}`,
     '',
-    'This verification link expires in 24 hours. If you did not create a Mingleo account, you can safely ignore this email.',
+    'This code expires in 10 minutes. Never share this code with anyone.',
   ].join('\n');
 
   const html = `<!doctype html>
@@ -59,29 +74,26 @@ function buildVerificationEmailContent(payload: VerificationEmailPayload) {
   <body style="margin:0;padding:24px;background:#070b14;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;">
     <div style="max-width:520px;margin:0 auto;background:#0c1222;border:1px solid #1e293b;border-radius:16px;padding:28px;">
       <div style="font-size:20px;font-weight:800;color:#22d3ee;letter-spacing:-0.02em;margin-bottom:12px;">Mingleo</div>
-      <h1 style="font-size:18px;font-weight:700;color:#ffffff;margin:0 0 12px;">Verify your email address</h1>
+      <h1 style="font-size:18px;font-weight:700;color:#ffffff;margin:0 0 12px;">${heading}</h1>
       <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">
-        Hi ${safeName}, thanks for signing up for Mingleo. Confirm your email address below so you can sign in and start matching.
+        ${intro}
       </p>
-      <div style="margin:24px 0;">
-        <a href="${safeUrl}" style="display:inline-block;padding:12px 24px;border-radius:12px;background:linear-gradient(90deg,#06b6d4,#4f46e5);color:#ffffff;font-weight:700;font-size:14px;text-decoration:none;">
-          Verify Email Address
-        </a>
+      <div style="margin:24px 0;padding:18px 20px;border-radius:14px;background:#080d1a;border:1px solid #334155;text-align:center;">
+        <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.14em;color:#94a3b8;margin-bottom:8px;">
+          Verification OTP
+        </div>
+        <div style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:32px;font-weight:800;letter-spacing:0.35em;color:#22d3ee;">
+          ${safeOtp}
+        </div>
       </div>
-      <p style="font-size:12px;line-height:1.5;color:#94a3b8;margin:0 0 8px;">
-        Or copy and paste this link into your browser:
-      </p>
-      <p style="font-size:12px;line-height:1.5;color:#38bdf8;word-break:break-all;margin:0 0 18px;">
-        ${safeUrl}
-      </p>
-      <p style="font-size:11px;color:#64748b;margin:0;">
-        This link expires in 24 hours. If you didn&rsquo;t sign up for Mingleo, you can ignore this email.
+      <p style="font-size:12px;line-height:1.5;color:#94a3b8;margin:0;">
+        This OTP expires in 10 minutes. If you didn&rsquo;t request this code, you can safely ignore this email.
       </p>
     </div>
   </body>
 </html>`;
 
-  return { subject, text, html };
+  return { subject, text, html, purpose };
 }
 
 function cleanEnv(val?: string): string {
@@ -103,13 +115,14 @@ export function isDirectMailerConfigured(): boolean {
 
 export async function sendVerificationEmail(payload: VerificationEmailPayload): Promise<EmailSendResult> {
   const normalizedTo = payload.to.trim().toLowerCase();
-  const { subject, text, html } = buildVerificationEmailContent(payload);
+  const { subject, text, html, purpose } = buildOtpEmailContent(payload);
 
   if (process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') {
     capturedVerificationEmails.set(normalizedTo, {
       to: normalizedTo,
       subject,
-      verificationUrl: payload.verificationUrl,
+      otp: payload.otp,
+      purpose,
       sentAt: Date.now(),
     });
     return { sent: true, channel: 'test_capture' };
@@ -180,7 +193,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
       });
       return { sent: true, channel: 'smtp' };
     } catch (err: any) {
-      return { sent: false, error: err?.message || 'SMTP verification email delivery failed.' };
+      return { sent: false, error: err?.message || 'SMTP verification OTP email delivery failed.' };
     }
   }
 

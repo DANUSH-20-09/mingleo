@@ -1,18 +1,42 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Mail, Lock, User, Eye, EyeOff, ArrowRight, AlertCircle, CheckCircle2, RefreshCw } from 'lucide-react';
+import {
+  Mail,
+  Lock,
+  User,
+  Eye,
+  EyeOff,
+  ArrowRight,
+  AlertCircle,
+  CheckCircle2,
+  RefreshCw,
+  KeyRound,
+} from 'lucide-react';
 import { MingleoLogo } from './MingleoLogo';
 import { useAuth } from '../context/AuthContext';
 
 export const AuthPage: React.FC = () => {
-  const { googleClientId, login, signup, loginWithGoogle, resendVerification, verifyEmail } = useAuth();
+  const {
+    googleClientId,
+    login,
+    signup,
+    requestLoginOtp,
+    verifyOtp,
+    loginWithGoogle,
+    resendVerification,
+    verifyEmail,
+  } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [loginMethod, setLoginMethod] = useState<'password' | 'otp'>('password');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [pendingOtp, setPendingOtp] = useState<{ email: string; purpose: 'verify' | 'login' } | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isResending, setIsResending] = useState(false);
+  const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [isVerifyingLink, setIsVerifyingLink] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
@@ -164,9 +188,19 @@ export const AuthPage: React.FC = () => {
       if (mode === 'signup') {
         const res = await signup(name.trim(), email.trim(), password);
         setUnverifiedEmail(res.email);
+        setPendingOtp({ email: res.email, purpose: 'verify' });
+        setOtpCode('');
         setEmail(res.email);
         setPassword('');
         setMode('login');
+        setLoginMethod('password');
+        setInfoMsg(res.message);
+      } else if (loginMethod === 'otp') {
+        const res = await requestLoginOtp(email.trim());
+        setUnverifiedEmail(res.email);
+        setPendingOtp({ email: res.email, purpose: 'login' });
+        setOtpCode('');
+        setEmail(res.email);
         setInfoMsg(res.message);
       } else {
         await login(email.trim(), password);
@@ -174,7 +208,12 @@ export const AuthPage: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(err?.message || 'Authentication failed. Please try again.');
       if (err?.requiresVerification) {
-        setUnverifiedEmail(err?.email || email.trim().toLowerCase());
+        const target = err?.email || email.trim().toLowerCase();
+        setUnverifiedEmail(target);
+        setPendingOtp({ email: target, purpose: 'verify' });
+      } else if (err?.otpEligible) {
+        setLoginMethod('otp');
+        setUnverifiedEmail(null);
       } else {
         setUnverifiedEmail(null);
       }
@@ -183,8 +222,40 @@ export const AuthPage: React.FC = () => {
     }
   };
 
+  const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEmail = (pendingOtp?.email || unverifiedEmail || email).trim().toLowerCase();
+    const purpose = pendingOtp?.purpose || 'verify';
+    const cleanedOtp = otpCode.trim().replace(/\s+/g, '');
+    if (!targetEmail || !/^\d{6}$/.test(cleanedOtp)) {
+      setErrorMsg('Please enter the 6-digit numeric OTP code sent to your email.');
+      return;
+    }
+
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setIsVerifyingOtp(true);
+    try {
+      const res = await verifyOtp({ email: targetEmail, otp: cleanedOtp, purpose });
+      setOtpCode('');
+      if (purpose === 'verify') {
+        setPendingOtp(null);
+        setUnverifiedEmail(null);
+        setMode('login');
+        setLoginMethod('password');
+        setEmail(res.email || targetEmail);
+        setInfoMsg(res.message || 'Email verified successfully! You can now log in.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Invalid or expired OTP code.');
+    } finally {
+      setIsVerifyingOtp(false);
+    }
+  };
+
   const handleResendVerification = async () => {
-    const targetEmail = (unverifiedEmail || email).trim();
+    const targetEmail = (pendingOtp?.email || unverifiedEmail || email).trim();
+    const purpose = pendingOtp?.purpose || 'verify';
     if (!targetEmail) {
       setErrorMsg('Please enter your email address first.');
       return;
@@ -192,13 +263,14 @@ export const AuthPage: React.FC = () => {
     setIsResending(true);
     setErrorMsg(null);
     try {
-      const res = await resendVerification(targetEmail);
+      const res = await resendVerification(targetEmail, purpose);
       setInfoMsg(res.message);
       if (res.alreadyVerified) {
         setUnverifiedEmail(null);
+        setPendingOtp(null);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not resend verification email.');
+      setErrorMsg(err?.message || 'Could not resend verification OTP.');
     } finally {
       setIsResending(false);
     }
@@ -255,6 +327,8 @@ export const AuthPage: React.FC = () => {
             onClick={() => {
               setMode('signup');
               setShowPassword(false);
+              setPendingOtp(null);
+              setOtpCode('');
               setErrorMsg(null);
               setInfoMsg(null);
             }}
@@ -313,6 +387,53 @@ export const AuthPage: React.FC = () => {
               </button>
             )}
           </div>
+        )}
+
+        {pendingOtp && (
+          <form
+            onSubmit={handleVerifyOtpSubmit}
+            className="p-4 rounded-2xl bg-[#080d1a] border border-cyan-500/40 space-y-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span className="text-xs font-bold text-white">
+                  {pendingOtp.purpose === 'login' ? 'Enter Login OTP' : 'Verify Your Email OTP'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingOtp(null);
+                  setOtpCode('');
+                }}
+                className="text-[11px] text-slate-400 hover:text-white"
+              >
+                Back
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Enter the 6-digit code sent to <span className="text-cyan-300 font-semibold">{pendingOtp.email}</span>
+            </p>
+            <input
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={otpCode}
+              onChange={e => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="000000"
+              className="w-full py-2.5 px-3 rounded-xl bg-[#0c1222] border border-slate-700 text-center font-mono text-lg tracking-[0.4em] text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-400"
+            />
+            <button
+              type="submit"
+              disabled={isVerifyingOtp || otpCode.length !== 6}
+              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+            >
+              <span>{isVerifyingOtp ? 'Verifying...' : pendingOtp.purpose === 'login' ? 'Verify OTP & Sign In' : 'Verify OTP'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
         )}
 
         {/* Continue with Google */}
@@ -397,41 +518,69 @@ export const AuthPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-              Password
-            </label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type={showPassword ? 'text' : 'password'}
-                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
-                required
-                minLength={mode === 'signup' ? 6 : 1}
-                value={password}
-                onChange={e => setPassword(e.target.value)}
-                placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}
-                className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(s => !s)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-                aria-label="Toggle password visibility"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
+          {(mode === 'signup' || loginMethod === 'password') && (
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  required
+                  minLength={mode === 'signup' ? 6 : 1}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}
+                  className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(s => !s)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
+                  aria-label="Toggle password visibility"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
-          </div>
+          )}
 
           <button
             type="submit"
             disabled={isSubmitting}
             className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs sm:text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-60"
           >
-            <span>{isSubmitting ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}</span>
+            <span>
+              {isSubmitting
+                ? 'Please wait...'
+                : mode === 'signup'
+                ? 'Create Account'
+                : loginMethod === 'otp'
+                ? 'Send Login OTP'
+                : 'Sign In'}
+            </span>
             <ArrowRight className="w-4 h-4" />
           </button>
+
+          {mode === 'login' && (
+            <div className="text-center pt-1">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setLoginMethod(m => (m === 'password' ? 'otp' : 'password'));
+                  setPendingOtp(null);
+                  setErrorMsg(null);
+                  setInfoMsg(null);
+                }}
+                className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 transition-colors"
+              >
+                {loginMethod === 'password' ? 'Sign in with Email OTP instead' : 'Sign in with Password instead'}
+              </button>
+            </div>
+          )}
         </form>
       </div>
     </div>

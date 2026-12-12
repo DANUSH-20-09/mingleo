@@ -10,7 +10,8 @@ import {
 } from './mailer';
 
 export const UNVERIFIED_LOGIN_MESSAGE = 'Please verify your email before logging in.';
-const VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
+const OTP_TTL_MS = 10 * 60 * 1000;
+const MAX_OTP_ATTEMPTS = 5;
 
 export interface AuthUser {
   id: string;
@@ -19,10 +20,12 @@ export interface AuthUser {
   avatar?: string;
   provider: 'email' | 'google';
   passwordHash?: string;
+  pendingPasswordHash?: string;
   emailVerified: boolean;
   verificationTokenHash?: string;
   verificationExpiresAt?: number;
   verificationSentAt?: number;
+  otpAttempts?: number;
   createdAt: number;
   lastLoginAt?: number;
 }
@@ -82,8 +85,15 @@ export interface VerifiedTokenPayload {
   exp: number;
 }
 
-function sha256Hex(value: string): string {
-  return crypto.createHash('sha256').update(value).digest('hex');
+function hashOtp(email: string, otp: string): string {
+  return crypto
+    .createHmac('sha256', TOKEN_SECRET)
+    .update(`${email.trim().toLowerCase()}:otp:${otp.trim()}`)
+    .digest('hex');
+}
+
+function generateOtpCode(): string {
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 function constantTimeHexEqual(a: string, b: string): boolean {
@@ -210,10 +220,12 @@ function mapDbRowToUser(row: any): AuthUser {
     avatar: row.avatar || undefined,
     provider,
     passwordHash: row.password_hash || undefined,
+    pendingPasswordHash: row.pending_password_hash || undefined,
     emailVerified: row.email_verified === true || (provider === 'google' && row.email_verified !== false),
     verificationTokenHash: row.verification_token_hash || undefined,
     verificationExpiresAt: row.verification_expires_at ? Number(row.verification_expires_at) : undefined,
     verificationSentAt: row.verification_sent_at ? Number(row.verification_sent_at) : undefined,
+    otpAttempts: typeof row.otp_attempts === 'number' ? row.otp_attempts : 0,
     createdAt: Number(row.created_at) || Date.now(),
     lastLoginAt: Number(row.last_login_at) || Number(row.created_at) || Date.now(),
   };
@@ -261,10 +273,12 @@ async function saveUserToStore(user: AuthUser): Promise<void> {
           avatar: record.avatar || null,
           provider: record.provider,
           password_hash: record.passwordHash || null,
+          pending_password_hash: record.pendingPasswordHash || null,
           email_verified: record.emailVerified === true,
           verification_token_hash: record.verificationTokenHash || null,
           verification_expires_at: record.verificationExpiresAt || null,
           verification_sent_at: record.verificationSentAt || null,
+          otp_attempts: record.otpAttempts ?? 0,
           created_at: record.createdAt,
           last_login_at: record.lastLoginAt,
         },
@@ -363,28 +377,53 @@ export function createAuthRouter(): Router {
     });
   });
 
-  async function dispatchVerificationEmailForUser(
+  function mapSupabaseEmailError(err: { message?: string; status?: number }): { message: string; statusCode: number } {
+    const raw = String(err?.message || 'Could not send OTP email.');
+    const lower = raw.toLowerCase();
+    if (lower.includes('rate limit') || err?.status === 429) {
+      return {
+        message:
+          'Email rate limit exceeded on default Supabase mailer (max 2 emails/hour). Configure Gmail SMTP (SMTP_USER + SMTP_PASS) or RESEND_API_KEY in Render to send unlimited OTP codes, or sign in with Google.',
+        statusCode: 429,
+      };
+    }
+    if (lower.includes('not authorized') || lower.includes('error sending')) {
+      return {
+        message:
+          'Email OTP delivery is restricted by the default email provider right now. Configure Gmail SMTP (SMTP_USER + SMTP_PASS) or RESEND_API_KEY in Render, or sign in with Google.',
+        statusCode: 503,
+      };
+    }
+    return {
+      message: raw,
+      statusCode: err?.status === 429 ? 429 : 503,
+    };
+  }
+
+  async function dispatchOtpForUser(
     user: AuthUser,
-    clientOrigin: string,
+    purpose: 'verify' | 'login',
     signupPassword?: string
   ): Promise<{ sent: boolean; channel: string; error?: string; statusCode?: number }> {
     const now = Date.now();
     if (isDirectMailerConfigured()) {
-      const rawToken = crypto.randomBytes(32).toString('base64url');
-      user.verificationTokenHash = sha256Hex(rawToken);
-      user.verificationExpiresAt = now + VERIFICATION_TTL_MS;
+      const otp = generateOtpCode();
+      user.verificationTokenHash = hashOtp(user.email, otp);
+      user.verificationExpiresAt = now + OTP_TTL_MS;
       user.verificationSentAt = now;
-      const verificationUrl = `${clientOrigin}/?verify_token=${encodeURIComponent(rawToken)}&email=${encodeURIComponent(user.email)}`;
+      user.otpAttempts = 0;
+
       const sendResult = await sendVerificationEmail({
         to: user.email,
         name: user.name,
-        verificationUrl,
+        otp,
+        purpose,
       });
       if (!sendResult.sent) {
         return {
           sent: false,
           channel: 'mailer',
-          error: sendResult.error || 'Could not send verification email.',
+          error: sendResult.error || 'Could not send OTP email.',
           statusCode: 503,
         };
       }
@@ -397,69 +436,88 @@ export function createAuthRouter(): Router {
         sent: false,
         channel: 'none',
         error:
-          'Verification email service is not configured on this server. Add RESEND_API_KEY or SMTP settings (or Supabase Custom SMTP) to send verification emails.',
+          'OTP email service is not configured on this server. Add Gmail SMTP (SMTP_USER + SMTP_PASS) or RESEND_API_KEY in Render environment variables.',
         statusCode: 503,
       };
     }
 
-    const emailRedirectTo = `${clientOrigin}/`;
+    if (purpose === 'login') {
+      const { error } = await supabaseAuth.auth.signInWithOtp({
+        email: user.email,
+        options: { shouldCreateUser: true },
+      });
+      if (error) {
+        const mapped = mapSupabaseEmailError(error);
+        return {
+          sent: false,
+          channel: 'supabase',
+          error: mapped.message,
+          statusCode: mapped.statusCode,
+        };
+      }
+      user.verificationTokenHash = undefined;
+      user.verificationExpiresAt = now + OTP_TTL_MS;
+      user.verificationSentAt = now;
+      user.otpAttempts = 0;
+      return { sent: true, channel: 'supabase' };
+    }
+
     if (signupPassword) {
       const { data, error } = await supabaseAuth.auth.signUp({
         email: user.email,
         password: signupPassword,
         options: {
           data: { name: user.name },
-          emailRedirectTo,
         },
       });
       if (error) {
-        const lower = error.message.toLowerCase();
+        const mapped = mapSupabaseEmailError(error);
         return {
           sent: false,
           channel: 'supabase',
-          error: lower.includes('not authorized') || lower.includes('error sending')
-            ? 'Verification email delivery is restricted by the email provider right now. Please configure RESEND_API_KEY / SMTP settings in the backend or Custom SMTP in Supabase.'
-            : error.message,
-          statusCode: error.status === 429 ? 429 : 503,
+          error: mapped.message,
+          statusCode: mapped.statusCode,
         };
       }
-      // If email already existed in auth.users from an abandoned attempt, explicitly trigger resend
       if (Array.isArray(data?.user?.identities) && data.user.identities.length === 0) {
         const { error: resendErr } = await supabaseAuth.auth.resend({
           type: 'signup',
           email: user.email,
-          options: { emailRedirectTo },
         });
         if (resendErr) {
+          const mapped = mapSupabaseEmailError(resendErr);
           return {
             sent: false,
             channel: 'supabase',
-            error: resendErr.message,
-            statusCode: resendErr.status === 429 ? 429 : 503,
+            error: mapped.message,
+            statusCode: mapped.statusCode,
           };
         }
       }
+      user.verificationTokenHash = undefined;
+      user.verificationExpiresAt = now + OTP_TTL_MS;
       user.verificationSentAt = now;
+      user.otpAttempts = 0;
       return { sent: true, channel: 'supabase' };
     }
 
     const { error: resendError } = await supabaseAuth.auth.resend({
       type: 'signup',
       email: user.email,
-      options: { emailRedirectTo },
     });
     if (resendError) {
-      const lower = resendError.message.toLowerCase();
+      const mapped = mapSupabaseEmailError(resendError);
       return {
         sent: false,
         channel: 'supabase',
-        error: lower.includes('not authorized') || lower.includes('error sending')
-          ? 'Verification email delivery is restricted by the email provider right now. Please configure RESEND_API_KEY / SMTP settings in the backend or Custom SMTP in Supabase.'
-          : resendError.message,
-        statusCode: resendError.status === 429 ? 429 : 503,
+        error: mapped.message,
+        statusCode: mapped.statusCode,
       };
     }
+    user.verificationTokenHash = undefined;
+    user.verificationExpiresAt = now + OTP_TTL_MS;
     user.verificationSentAt = now;
+    user.otpAttempts = 0;
     return { sent: true, channel: 'supabase' };
   }
 
@@ -474,12 +532,12 @@ export function createAuthRouter(): Router {
     }
     const captured = getCapturedVerificationEmail(email);
     if (!captured) {
-      return res.status(404).json({ error: 'No captured verification email for that address' });
+      return res.status(404).json({ error: 'No captured verification OTP for that address' });
     }
     return res.json(captured);
   });
 
-  // Email + Password Sign Up (enforces mandatory email verification)
+  // Email + Password Sign Up (enforces mandatory 6-digit OTP email verification)
   router.post('/signup', async (req: Request, res: Response) => {
     try {
       const clientIp = req.ip || 'unknown';
@@ -505,9 +563,28 @@ export function createAuthRouter(): Router {
       if (existing) {
         if (!existing.emailVerified) {
           return res.status(409).json({
-            error: 'An account with this email already exists and is awaiting verification. Please verify your email or click Resend Verification Email.',
+            error: 'An account with this email already exists and is awaiting OTP verification. Enter your 6-digit OTP or click Resend Verification Email.',
             requiresVerification: true,
+            verificationMethod: 'otp',
             email: existing.email,
+          });
+        }
+        // If user previously registered via Google without a password, allow linking a password once OTP verified
+        if (existing.provider === 'google' && !existing.passwordHash) {
+          existing.pendingPasswordHash = hashPassword(password);
+          const delivery = await dispatchOtpForUser(existing, 'verify');
+          if (!delivery.sent) {
+            return res.status(delivery.statusCode || 503).json({
+              error: delivery.error || 'Could not send verification OTP. Please try again later.',
+            });
+          }
+          await saveUserToStore(existing);
+          return res.status(200).json({
+            requiresVerification: true,
+            verificationMethod: 'otp',
+            email: existing.email,
+            expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+            message: 'We sent a 6-digit OTP to your email. Verify it to enable email & password login.',
           });
         }
         return res.status(409).json({ error: 'An account with this email already exists. Please log in instead.' });
@@ -521,14 +598,15 @@ export function createAuthRouter(): Router {
         provider: 'email',
         passwordHash: hashPassword(password),
         emailVerified: false,
+        otpAttempts: 0,
         createdAt: now,
         lastLoginAt: now,
       };
 
-      const delivery = await dispatchVerificationEmailForUser(user, resolveClientOrigin(req), password);
+      const delivery = await dispatchOtpForUser(user, 'verify', password);
       if (!delivery.sent) {
         return res.status(delivery.statusCode || 503).json({
-          error: delivery.error || 'Could not send verification email. Please try again later.',
+          error: delivery.error || 'Could not send verification OTP. Please try again later.',
         });
       }
 
@@ -536,8 +614,10 @@ export function createAuthRouter(): Router {
 
       return res.status(201).json({
         requiresVerification: true,
+        verificationMethod: 'otp',
         email: user.email,
-        message: 'Verification email sent! Please check your inbox and verify your email before logging in.',
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        message: 'Verification OTP sent! Enter the 6-digit code sent to your email before logging in.',
       });
     } catch (err) {
       console.error('[Auth] Signup error:', err);
@@ -545,50 +625,180 @@ export function createAuthRouter(): Router {
     }
   });
 
-  // Verify email via token or Supabase confirmation callback
-  async function handleVerifyEmail(payload: {
+  // Request 6-digit Email OTP for manual passwordless/personal-mail login
+  router.post('/request-login-otp', async (req: Request, res: Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkAuthRateLimit(clientIp)) {
+        return res.status(429).json({ error: 'Too many OTP requests. Please wait a minute.' });
+      }
+
+      const email = String(req.body?.email || '').trim().toLowerCase();
+      if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return res.status(400).json({ error: 'Please enter a valid email address.' });
+      }
+
+      const user = await findUserByEmail(email);
+      if (!user) {
+        return res.status(404).json({
+          error: 'No account found for this email address. Please Sign Up first.',
+        });
+      }
+
+      const cooldownMs = process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1' ? 0 : 30_000;
+      if (cooldownMs > 0 && user.verificationSentAt && Date.now() - user.verificationSentAt < cooldownMs) {
+        const waitSec = Math.ceil((cooldownMs - (Date.now() - user.verificationSentAt)) / 1000);
+        return res.status(429).json({
+          error: `Please wait ${waitSec}s before requesting another OTP code.`,
+        });
+      }
+
+      const delivery = await dispatchOtpForUser(user, 'login');
+      if (!delivery.sent) {
+        return res.status(delivery.statusCode || 503).json({
+          error: delivery.error || 'Could not send login OTP right now.',
+        });
+      }
+
+      await saveUserToStore(user);
+
+      return res.json({
+        sent: true,
+        verificationMethod: 'otp',
+        email: user.email,
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        message: 'Login OTP sent! Enter the 6-digit code sent to your email to sign in.',
+      });
+    } catch (err) {
+      console.error('[Auth] Request login OTP error:', err);
+      return res.status(500).json({ error: 'Could not send login OTP. Please try again.' });
+    }
+  });
+
+  // Verify 6-digit OTP (used for both signup email verification and OTP login)
+  async function handleVerifyOtpOrToken(payload: {
+    otp?: string;
     token?: string;
     email?: string;
+    purpose?: string;
     accessToken?: string;
     tokenHash?: string;
     type?: string;
   }): Promise<{ ok: boolean; status: number; body: Record<string, any> }> {
     const email = String(payload.email || '').trim().toLowerCase();
-    const rawToken = String(payload.token || '').trim();
+    const otpCode = String(payload.otp || payload.token || '').trim().replace(/\s+/g, '');
+    const purpose = payload.purpose === 'login' ? 'login' : 'verify';
     const accessToken = String(payload.accessToken || '').trim();
     const tokenHash = String(payload.tokenHash || '').trim();
     const otpType = payload.type === 'email' ? 'email' : 'signup';
 
-    if (rawToken && email) {
-      const user = await findUserByEmail(email);
-      if (!user || !user.verificationTokenHash || !user.verificationExpiresAt) {
+    if (email && otpCode) {
+      if (!/^\d{6}$/.test(otpCode)) {
         return {
           ok: false,
           status: 400,
-          body: { error: 'Invalid or expired verification link. Please request a new verification email.' },
-        };
-      }
-      if (Date.now() > user.verificationExpiresAt) {
-        return {
-          ok: false,
-          status: 400,
-          body: { error: 'Verification link has expired. Please request a new verification email.' },
-        };
-      }
-      const submittedHash = sha256Hex(rawToken);
-      if (!constantTimeHexEqual(submittedHash, user.verificationTokenHash)) {
-        return {
-          ok: false,
-          status: 400,
-          body: { error: 'Invalid or expired verification link. Please request a new verification email.' },
+          body: { error: 'Please enter the valid 6-digit numeric OTP code sent to your email.' },
         };
       }
 
+      const user = await findUserByEmail(email);
+      if (!user) {
+        return {
+          ok: false,
+          status: 400,
+          body: { error: 'Invalid or expired OTP code. Please request a new code.' },
+        };
+      }
+
+      if ((user.otpAttempts || 0) >= MAX_OTP_ATTEMPTS) {
+        user.verificationTokenHash = undefined;
+        user.verificationExpiresAt = undefined;
+        await saveUserToStore(user);
+        return {
+          ok: false,
+          status: 429,
+          body: { error: 'Too many incorrect OTP attempts. Please request a new verification OTP.' },
+        };
+      }
+
+      if (user.verificationTokenHash && user.verificationExpiresAt) {
+        if (Date.now() > user.verificationExpiresAt) {
+          return {
+            ok: false,
+            status: 400,
+            body: { error: 'OTP code has expired. Please click Resend Verification Email for a new code.' },
+          };
+        }
+
+        const expectedHash = user.verificationTokenHash;
+        const submittedHash = hashOtp(email, otpCode);
+        if (!constantTimeHexEqual(submittedHash, expectedHash)) {
+          user.otpAttempts = (user.otpAttempts || 0) + 1;
+          await saveUserToStore(user);
+          return {
+            ok: false,
+            status: 400,
+            body: { error: 'Invalid OTP code. Please check the 6-digit code sent to your email.' },
+          };
+        }
+      } else {
+        // Fallback: verify 6-digit OTP against Supabase Auth when default mailer sent a Supabase OTP
+        const supabaseAuth = createEphemeralSupabaseAuthClient();
+        if (!supabaseAuth) {
+          return {
+            ok: false,
+            status: 400,
+            body: { error: 'OTP session expired or invalid. Please request a new OTP code.' },
+          };
+        }
+        const firstType = purpose === 'login' ? 'email' : 'signup';
+        let verifyResult = await supabaseAuth.auth.verifyOtp({
+          email,
+          token: otpCode,
+          type: firstType,
+        });
+        if (verifyResult.error && firstType === 'signup') {
+          verifyResult = await supabaseAuth.auth.verifyOtp({
+            email,
+            token: otpCode,
+            type: 'email',
+          });
+        }
+        if (verifyResult.error || !verifyResult.data?.user?.email) {
+          user.otpAttempts = (user.otpAttempts || 0) + 1;
+          await saveUserToStore(user);
+          return {
+            ok: false,
+            status: 400,
+            body: { error: 'Invalid or expired OTP code. Please check your inbox or resend the OTP.' },
+          };
+        }
+      }
+
       user.emailVerified = true;
+      if (user.pendingPasswordHash) {
+        user.passwordHash = user.pendingPasswordHash;
+        user.pendingPasswordHash = undefined;
+      }
       user.verificationTokenHash = undefined;
       user.verificationExpiresAt = undefined;
+      user.otpAttempts = 0;
+      user.lastLoginAt = Date.now();
       await saveUserToStore(user);
       clearCapturedVerificationEmail(user.email);
+
+      if (purpose === 'login') {
+        return {
+          ok: true,
+          status: 200,
+          body: {
+            verified: true,
+            token: signSessionToken(user),
+            user: sanitizeUser(user),
+            message: 'OTP verified! Signing you in...',
+          },
+        };
+      }
 
       return {
         ok: true,
@@ -601,6 +811,7 @@ export function createAuthRouter(): Router {
       };
     }
 
+    // Legacy / Supabase email link token fallback
     const supabaseAuth = createEphemeralSupabaseAuthClient();
     if (supabaseAuth && (accessToken || tokenHash)) {
       let verifiedSupaEmail = '';
@@ -610,7 +821,7 @@ export function createAuthRouter(): Router {
           return {
             ok: false,
             status: 400,
-            body: { error: 'Invalid or expired verification session. Please request a new verification email.' },
+            body: { error: 'Invalid or expired verification session. Please request a new OTP.' },
           };
         }
         verifiedSupaEmail = data.user.email.toLowerCase();
@@ -639,8 +850,13 @@ export function createAuthRouter(): Router {
       }
 
       user.emailVerified = true;
+      if (user.pendingPasswordHash) {
+        user.passwordHash = user.pendingPasswordHash;
+        user.pendingPasswordHash = undefined;
+      }
       user.verificationTokenHash = undefined;
       user.verificationExpiresAt = undefined;
+      user.otpAttempts = 0;
       await saveUserToStore(user);
 
       return {
@@ -657,9 +873,28 @@ export function createAuthRouter(): Router {
     return {
       ok: false,
       status: 400,
-      body: { error: 'Missing email verification token.' },
+      body: { error: 'Please enter your email address and 6-digit OTP code.' },
     };
   }
+
+  router.post('/verify-otp', async (req: Request, res: Response) => {
+    try {
+      const clientIp = req.ip || 'unknown';
+      if (!checkAuthRateLimit(clientIp)) {
+        return res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
+      }
+      const result = await handleVerifyOtpOrToken({
+        otp: req.body?.otp,
+        token: req.body?.token,
+        email: req.body?.email,
+        purpose: req.body?.purpose,
+      });
+      return res.status(result.status).json(result.body);
+    } catch (err) {
+      console.error('[Auth] Verify OTP error:', err);
+      return res.status(500).json({ error: 'Could not verify OTP right now. Please try again.' });
+    }
+  });
 
   router.post('/verify-email', async (req: Request, res: Response) => {
     try {
@@ -667,9 +902,11 @@ export function createAuthRouter(): Router {
       if (!checkAuthRateLimit(clientIp)) {
         return res.status(429).json({ error: 'Too many verification attempts. Please wait a minute.' });
       }
-      const result = await handleVerifyEmail({
+      const result = await handleVerifyOtpOrToken({
+        otp: req.body?.otp,
         token: req.body?.token,
         email: req.body?.email,
+        purpose: req.body?.purpose,
         accessToken: req.body?.accessToken,
         tokenHash: req.body?.tokenHash,
         type: req.body?.type,
@@ -684,7 +921,7 @@ export function createAuthRouter(): Router {
   router.get('/verify-email', async (req: Request, res: Response) => {
     const clientOrigin = resolveClientOrigin(req);
     try {
-      const result = await handleVerifyEmail({
+      const result = await handleVerifyOtpOrToken({
         token: String(req.query?.token || ''),
         email: String(req.query?.email || ''),
         tokenHash: String(req.query?.token_hash || ''),
@@ -703,8 +940,8 @@ export function createAuthRouter(): Router {
     }
   });
 
-  // Resend Verification Email
-  router.post('/resend-verification', async (req: Request, res: Response) => {
+  // Resend Verification OTP (supports /resend-verification and /resend-otp)
+  async function handleResendVerification(req: Request, res: Response) {
     try {
       const clientIp = req.ip || 'unknown';
       if (!checkAuthRateLimit(clientIp)) {
@@ -712,6 +949,7 @@ export function createAuthRouter(): Router {
       }
 
       const email = String(req.body?.email || '').trim().toLowerCase();
+      const purpose = req.body?.purpose === 'login' ? 'login' : 'verify';
       if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         return res.status(400).json({ error: 'Please enter a valid email address.' });
       }
@@ -721,7 +959,7 @@ export function createAuthRouter(): Router {
         return res.status(404).json({ error: 'No account found with this email address. Please sign up first.' });
       }
 
-      if (user.emailVerified) {
+      if (user.emailVerified && purpose === 'verify' && !user.pendingPasswordHash) {
         return res.status(200).json({
           alreadyVerified: true,
           email: user.email,
@@ -733,14 +971,14 @@ export function createAuthRouter(): Router {
       if (cooldownMs > 0 && user.verificationSentAt && Date.now() - user.verificationSentAt < cooldownMs) {
         const waitSec = Math.ceil((cooldownMs - (Date.now() - user.verificationSentAt)) / 1000);
         return res.status(429).json({
-          error: `Please wait ${waitSec}s before requesting another verification email.`,
+          error: `Please wait ${waitSec}s before requesting another verification OTP.`,
         });
       }
 
-      const delivery = await dispatchVerificationEmailForUser(user, resolveClientOrigin(req));
+      const delivery = await dispatchOtpForUser(user, purpose);
       if (!delivery.sent) {
         return res.status(delivery.statusCode || 503).json({
-          error: delivery.error || 'Could not resend verification email right now.',
+          error: delivery.error || 'Could not resend verification OTP right now.',
         });
       }
 
@@ -748,14 +986,19 @@ export function createAuthRouter(): Router {
 
       return res.json({
         sent: true,
+        verificationMethod: 'otp',
         email: user.email,
-        message: 'Verification email resent! Please check your inbox and spam folder.',
+        expiresInSeconds: Math.floor(OTP_TTL_MS / 1000),
+        message: 'Verification OTP resent! Check your email for the 6-digit code.',
       });
     } catch (err) {
       console.error('[Auth] Resend verification error:', err);
-      return res.status(500).json({ error: 'Could not resend verification email. Please try again.' });
+      return res.status(500).json({ error: 'Could not resend verification OTP. Please try again.' });
     }
-  });
+  }
+
+  router.post('/resend-verification', handleResendVerification);
+  router.post('/resend-otp', handleResendVerification);
 
   // Email + Password Login (enforces email verification)
   router.post('/login', async (req: Request, res: Response) => {
@@ -773,12 +1016,24 @@ export function createAuthRouter(): Router {
       }
 
       const user = await findUserByEmail(email);
-      if (!user || !user.passwordHash || !verifyPassword(password, user.passwordHash)) {
+      if (!user) {
+        return res.status(401).json({ error: 'Invalid email or password.' });
+      }
+
+      if (!user.passwordHash) {
+        return res.status(400).json({
+          error: 'This account uses Google Sign-In or Email OTP. Click "Sign in with Email OTP" or Continue with Google.',
+          otpEligible: true,
+          email: user.email,
+        });
+      }
+
+      if (!verifyPassword(password, user.passwordHash)) {
         return res.status(401).json({ error: 'Invalid email or password.' });
       }
 
       if (!user.emailVerified) {
-        // Check if Supabase Auth confirmed this user directly via Supabase email link
+        // Check if Supabase Auth confirmed this user externally
         if (!isDirectMailerConfigured()) {
           const supabaseAuth = createEphemeralSupabaseAuthClient();
           if (supabaseAuth) {
@@ -794,6 +1049,7 @@ export function createAuthRouter(): Router {
         return res.status(403).json({
           error: UNVERIFIED_LOGIN_MESSAGE,
           requiresVerification: true,
+          verificationMethod: 'otp',
           email: user.email,
         });
       }
