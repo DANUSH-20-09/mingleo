@@ -366,13 +366,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!res.ok) {
         throw new Error(data?.error || `Invalid or expired OTP code (HTTP ${res.status}).`);
       }
-      if (purpose === 'login' && data?.token && data?.user?.emailVerified === true) {
+      if (data?.token && data?.user?.emailVerified === true) {
         saveSession(data.token, data.user);
       }
       return {
         verified: Boolean(data?.verified),
         email: data?.email || normalizedEmail,
-        message: data?.message || 'Email verified successfully! You can now log in.',
+        message: data?.message || 'Email verified successfully! Signing you in...',
       };
     },
     [saveSession]
@@ -450,10 +450,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!res.ok) {
           throw new Error(data?.error || `Email verification failed (HTTP ${res.status}).`);
         }
+        if (data?.token && data?.user?.emailVerified === true) {
+          saveSession(data.token, data.user);
+        }
         return {
           verified: Boolean(data?.verified),
           email: data?.email,
-          message: data?.message || 'Email verified successfully! You can now log in.',
+          message: data?.message || 'Email verified successfully!',
         };
       })();
 
@@ -464,7 +467,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setTimeout(() => inFlightVerifyRequests.delete(key), 30_000);
       }
     },
-    []
+    [saveSession]
   );
 
   const requestPasswordReset = useCallback(async (email: string) => {

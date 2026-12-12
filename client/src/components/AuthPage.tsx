@@ -19,11 +19,7 @@ export const AuthPage: React.FC = () => {
     googleClientId,
     isGoogleConfigLoading,
     refreshGoogleConfig,
-    login,
     signup,
-    requestLoginOtp,
-    requestPasswordReset,
-    resetPassword,
     verifyOtp,
     loginWithGoogle,
     resendVerification,
@@ -31,13 +27,11 @@ export const AuthPage: React.FC = () => {
   } = useAuth();
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [loginMethod, setLoginMethod] = useState<'password' | 'otp' | 'forgot'>('password');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [pendingOtp, setPendingOtp] = useState<{ email: string; purpose: 'verify' | 'login' | 'reset' } | null>(null);
+  const [pendingOtp, setPendingOtp] = useState<{ email: string; purpose: 'verify' } | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isGoogleLoading, setIsGoogleLoading] = useState(false);
@@ -72,13 +66,13 @@ export const AuthPage: React.FC = () => {
       if (queryEmail) setEmail(queryEmail);
       setUnverifiedEmail(null);
       setErrorMsg(null);
-      setInfoMsg('Email verified successfully! You can now log in.');
+      setInfoMsg('Email verified! Continue with Google to access Mingleo.');
       return;
     }
 
     if (verifyError) {
       window.history.replaceState({}, '', window.location.pathname);
-      setMode('login');
+      setMode('signup');
       if (queryEmail) {
         setEmail(queryEmail);
         setUnverifiedEmail(queryEmail);
@@ -110,7 +104,7 @@ export const AuthPage: React.FC = () => {
           setInfoMsg(res.message || 'Email verified successfully! You can now log in.');
         })
         .catch((err: any) => {
-          setMode('login');
+          setMode('signup');
           if (queryEmail) setUnverifiedEmail(queryEmail);
           setInfoMsg(null);
           setErrorMsg(err?.message || 'Verification link is invalid or expired.');
@@ -124,69 +118,91 @@ export const AuthPage: React.FC = () => {
   useEffect(() => {
     if (!googleClientId || !googleBtnRef.current) return;
     let isMounted = true;
+    let rafId: number | null = null;
     let scriptWatchdog: ReturnType<typeof setTimeout> | null = null;
 
-    const initGoogleButton = () => {
+    const renderSingleGoogleButton = () => {
       if (!isMounted) return;
       if (scriptWatchdog) {
         clearTimeout(scriptWatchdog);
         scriptWatchdog = null;
       }
-      const g = (window as any).google;
-      if (!g?.accounts?.id || !googleBtnRef.current) return;
-
-      if (initializedGoogleClientRef.current !== googleClientId) {
-        g.accounts.id.initialize({
-          client_id: googleClientId,
-          callback: async (response: { credential?: string }) => {
-            if (!response?.credential) return;
-            setErrorMsg(null);
-            setInfoMsg(null);
-            setIsGoogleLoading(true);
-            try {
-              await loginWithGoogleRef.current(response.credential);
-            } catch (err: any) {
-              setErrorMsg(err?.message || 'Google Sign-In failed. Please try again.');
-            } finally {
-              setIsGoogleLoading(false);
-            }
-          },
-        });
-        initializedGoogleClientRef.current = googleClientId;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
       }
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (!isMounted || !googleBtnRef.current) return;
+        const g = (window as any).google;
+        if (!g?.accounts?.id) return;
 
-      const containerWidth = googleBtnRef.current.parentElement?.clientWidth || 340;
-      const buttonWidth = Math.max(220, Math.min(340, containerWidth));
-      googleBtnRef.current.innerHTML = '';
-      g.accounts.id.renderButton(googleBtnRef.current, {
-        theme: 'filled_black',
-        size: 'large',
-        shape: 'pill',
-        width: buttonWidth,
-        text: mode === 'signup' ? 'signup_with' : 'continue_with',
+        if (initializedGoogleClientRef.current !== googleClientId) {
+          g.accounts.id.initialize({
+            client_id: googleClientId,
+            callback: async (response: { credential?: string }) => {
+              if (!response?.credential) return;
+              setErrorMsg(null);
+              setInfoMsg(null);
+              setIsGoogleLoading(true);
+              try {
+                await loginWithGoogleRef.current(response.credential);
+              } catch (err: any) {
+                setErrorMsg(err?.message || 'Google Sign-In failed. Please try again.');
+              } finally {
+                setIsGoogleLoading(false);
+              }
+            },
+          });
+          initializedGoogleClientRef.current = googleClientId;
+        }
+
+        const container = googleBtnRef.current;
+        const containerWidth = container.parentElement?.clientWidth || 340;
+        const buttonWidth = Math.max(220, Math.min(340, containerWidth));
+        container.replaceChildren();
+        g.accounts.id.renderButton(container, {
+          theme: 'filled_black',
+          size: 'large',
+          shape: 'pill',
+          width: buttonWidth,
+          text: mode === 'signup' ? 'signup_with' : 'continue_with',
+        });
+        while (container.children.length > 1) {
+          container.removeChild(container.firstElementChild!);
+        }
       });
     };
 
+    const cleanupContainer = () => {
+      isMounted = false;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (scriptWatchdog) {
+        clearTimeout(scriptWatchdog);
+        scriptWatchdog = null;
+      }
+      googleBtnRef.current?.replaceChildren();
+    };
+
     if ((window as any).google?.accounts?.id) {
-      initGoogleButton();
-      return () => {
-        isMounted = false;
-      };
+      renderSingleGoogleButton();
+      return cleanupContainer;
     }
 
     scriptWatchdog = setTimeout(() => {
       if (isMounted && !(window as any).google?.accounts?.id) {
-        setErrorMsg('Google Sign-In script took too long to load. Disable ad/script blockers or use Email below.');
+        setErrorMsg('Google Sign-In script took too long to load. Disable ad/script blockers or use Sign Up with Email.');
       }
     }, 15000);
 
     const existingScript = document.querySelector<HTMLScriptElement>('script[src="https://accounts.google.com/gsi/client"]');
     if (existingScript) {
-      existingScript.addEventListener('load', initGoogleButton);
+      existingScript.addEventListener('load', renderSingleGoogleButton);
       return () => {
-        isMounted = false;
-        if (scriptWatchdog) clearTimeout(scriptWatchdog);
-        existingScript.removeEventListener('load', initGoogleButton);
+        existingScript.removeEventListener('load', renderSingleGoogleButton);
+        cleanupContainer();
       };
     }
 
@@ -194,73 +210,49 @@ export const AuthPage: React.FC = () => {
     script.src = 'https://accounts.google.com/gsi/client';
     script.async = true;
     script.defer = true;
-    script.onload = initGoogleButton;
+    script.onload = renderSingleGoogleButton;
     script.onerror = () => {
       if (scriptWatchdog) clearTimeout(scriptWatchdog);
       if (isMounted) {
-        setErrorMsg('Google Sign-In could not load right now. Please use Email below.');
+        setErrorMsg('Google Sign-In could not load right now. Please check your connection or switch to Sign Up.');
       }
     };
     document.head.appendChild(script);
     return () => {
-      isMounted = false;
-      if (scriptWatchdog) clearTimeout(scriptWatchdog);
       script.onload = null;
       script.onerror = null;
+      cleanupContainer();
     };
   }, [googleClientId, mode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (mode !== 'signup') return;
     setErrorMsg(null);
     setInfoMsg(null);
-    if (mode === 'signup' && name.trim().length < 2) {
+    if (name.trim().length < 2) {
       setErrorMsg('Please enter a display name (at least 2 characters).');
       return;
     }
-    if (mode === 'signup' && password.trim().length < 6) {
+    if (password.trim().length < 6) {
       setErrorMsg('Password must be at least 6 non-space characters.');
       return;
     }
     setIsSubmitting(true);
     try {
-      if (mode === 'signup') {
-        const res = await signup(name.trim(), email.trim(), password);
-        setUnverifiedEmail(res.email);
-        setPendingOtp({ email: res.email, purpose: 'verify' });
-        setOtpCode('');
-        setEmail(res.email);
-        setPassword('');
-        setMode('login');
-        setLoginMethod('password');
-        setInfoMsg(res.message);
-      } else if (loginMethod === 'otp') {
-        const res = await requestLoginOtp(email.trim());
-        setUnverifiedEmail(res.email);
-        setPendingOtp({ email: res.email, purpose: 'login' });
-        setOtpCode('');
-        setEmail(res.email);
-        setInfoMsg(res.message);
-      } else if (loginMethod === 'forgot') {
-        const res = await requestPasswordReset(email.trim());
-        setUnverifiedEmail(res.email);
-        setPendingOtp({ email: res.email, purpose: 'reset' });
-        setOtpCode('');
-        setNewPassword('');
-        setEmail(res.email);
-        setInfoMsg(res.message);
-      } else {
-        await login(email.trim(), password);
-      }
+      const res = await signup(name.trim(), email.trim(), password);
+      setUnverifiedEmail(res.email);
+      setPendingOtp({ email: res.email, purpose: 'verify' });
+      setOtpCode('');
+      setEmail(res.email);
+      setPassword('');
+      setInfoMsg(res.message);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Authentication failed. Please try again.');
+      setErrorMsg(err?.message || 'Sign up failed. Please try again.');
       if (err?.requiresVerification) {
         const target = err?.email || email.trim().toLowerCase();
         setUnverifiedEmail(target);
         setPendingOtp({ email: target, purpose: 'verify' });
-      } else if (err?.otpEligible) {
-        setLoginMethod('otp');
-        setUnverifiedEmail(null);
       } else {
         setUnverifiedEmail(null);
       }
@@ -272,7 +264,6 @@ export const AuthPage: React.FC = () => {
   const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetEmail = (pendingOtp?.email || unverifiedEmail || email).trim().toLowerCase();
-    const purpose = pendingOtp?.purpose || 'verify';
     const cleanedOtp = otpCode.trim().replace(/\s+/g, '');
     if (!targetEmail || !/^\d{6}$/.test(cleanedOtp)) {
       setErrorMsg('Please enter the 6-digit numeric OTP code sent to your email.');
@@ -283,34 +274,12 @@ export const AuthPage: React.FC = () => {
     setInfoMsg(null);
     setIsVerifyingOtp(true);
     try {
-      if (purpose === 'reset') {
-        if (newPassword.trim().length < 6) {
-          setErrorMsg('New password must be at least 6 non-space characters.');
-          setIsVerifyingOtp(false);
-          return;
-        }
-        const res = await resetPassword({ email: targetEmail, otp: cleanedOtp, newPassword });
-        setOtpCode('');
-        setNewPassword('');
-        setPassword('');
-        setPendingOtp(null);
-        setUnverifiedEmail(null);
-        setMode('login');
-        setLoginMethod('password');
-        setEmail(res.email || targetEmail);
-        setInfoMsg(res.message || 'Password updated successfully! You can now sign in with your new password.');
-      } else {
-        const res = await verifyOtp({ email: targetEmail, otp: cleanedOtp, purpose });
-        setOtpCode('');
-        if (purpose === 'verify') {
-          setPendingOtp(null);
-          setUnverifiedEmail(null);
-          setMode('login');
-          setLoginMethod('password');
-          setEmail(res.email || targetEmail);
-          setInfoMsg(res.message || 'Email verified successfully! You can now log in.');
-        }
-      }
+      const res = await verifyOtp({ email: targetEmail, otp: cleanedOtp, purpose: 'verify' });
+      setOtpCode('');
+      setPendingOtp(null);
+      setUnverifiedEmail(null);
+      setEmail(res.email || targetEmail);
+      setInfoMsg(res.message || 'Email verified successfully!');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Invalid or expired OTP code.');
     } finally {
@@ -320,7 +289,6 @@ export const AuthPage: React.FC = () => {
 
   const handleResendVerification = async () => {
     const targetEmail = (pendingOtp?.email || unverifiedEmail || email).trim();
-    const purpose = pendingOtp?.purpose || 'verify';
     if (!targetEmail) {
       setErrorMsg('Please enter your email address first.');
       return;
@@ -328,7 +296,7 @@ export const AuthPage: React.FC = () => {
     setIsResending(true);
     setErrorMsg(null);
     try {
-      const res = await resendVerification(targetEmail, purpose);
+      const res = await resendVerification(targetEmail, 'verify');
       setInfoMsg(res.message);
       if (res.alreadyVerified) {
         setUnverifiedEmail(null);
@@ -347,7 +315,7 @@ export const AuthPage: React.FC = () => {
     const cid = await refreshGoogleConfig();
     if (!cid) {
       setErrorMsg(
-        'Google Sign-In is still connecting or unavailable on this server. Try again in a few seconds or sign in with Email below.'
+        'Google Sign-In is still connecting or unavailable on this server. Try again in a few seconds or switch to Sign Up.'
       );
     }
   };
@@ -368,7 +336,7 @@ export const AuthPage: React.FC = () => {
           </h1>
           <p className="text-xs text-slate-400">
             {mode === 'login'
-              ? 'Sign in to join live random video chat worldwide.'
+              ? 'Continue with Google to join live random video chat worldwide.'
               : 'Sign up in seconds to start meeting people worldwide.'}
           </p>
         </div>
@@ -381,7 +349,11 @@ export const AuthPage: React.FC = () => {
             onClick={() => {
               setMode('login');
               setShowPassword(false);
+              setPendingOtp(null);
+              setUnverifiedEmail(null);
+              setOtpCode('');
               setErrorMsg(null);
+              setInfoMsg(null);
             }}
             className={`py-2 rounded-lg transition-all ${
               mode === 'login'
@@ -398,6 +370,7 @@ export const AuthPage: React.FC = () => {
               setMode('signup');
               setShowPassword(false);
               setPendingOtp(null);
+              setUnverifiedEmail(null);
               setOtpCode('');
               setErrorMsg(null);
               setInfoMsg(null);
@@ -459,7 +432,7 @@ export const AuthPage: React.FC = () => {
           </div>
         )}
 
-        {pendingOtp && (
+        {mode === 'signup' && pendingOtp && (
           <form
             onSubmit={handleVerifyOtpSubmit}
             className="p-4 rounded-2xl bg-[#080d1a] border border-cyan-500/40 space-y-3"
@@ -467,13 +440,7 @@ export const AuthPage: React.FC = () => {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-cyan-400 shrink-0" />
-                <span className="text-xs font-bold text-white">
-                  {pendingOtp.purpose === 'login'
-                    ? 'Enter Login OTP'
-                    : pendingOtp.purpose === 'reset'
-                    ? 'Reset Password via OTP'
-                    : 'Verify Your Email OTP'}
-                </span>
+                <span className="text-xs font-bold text-white">Verify Your Email OTP</span>
               </div>
               <button
                 type="button"
@@ -500,58 +467,22 @@ export const AuthPage: React.FC = () => {
               aria-label="6-digit OTP verification code"
               className="w-full py-2.5 px-3 rounded-xl bg-[#0c1222] border border-slate-700 text-center font-mono text-lg tracking-[0.4em] text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-400"
             />
-            {pendingOtp.purpose === 'reset' && (
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-                  New Password
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type={showPassword ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    required
-                    minLength={6}
-                    value={newPassword}
-                    onChange={e => setNewPassword(e.target.value)}
-                    placeholder="At least 6 characters"
-                    className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#0c1222] border border-slate-700 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword(s => !s)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300"
-                    aria-label="Toggle new password visibility"
-                  >
-                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                  </button>
-                </div>
-              </div>
-            )}
             <button
               type="submit"
-              disabled={isVerifyingOtp || otpCode.length !== 6 || (pendingOtp.purpose === 'reset' && newPassword.trim().length < 6)}
+              disabled={isVerifyingOtp || otpCode.length !== 6}
               className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
             >
-              <span>
-                {isVerifyingOtp
-                  ? 'Verifying...'
-                  : pendingOtp.purpose === 'login'
-                  ? 'Verify OTP & Sign In'
-                  : pendingOtp.purpose === 'reset'
-                  ? 'Reset Password'
-                  : 'Verify OTP'}
-              </span>
+              <span>{isVerifyingOtp ? 'Verifying...' : 'Verify OTP'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </form>
         )}
 
-        {/* Continue with Google */}
+        {/* Single Google Auth Action (Login = Continue with Google only; Sign Up = one Google Sign Up button) */}
         <div className="space-y-3">
           {googleClientId ? (
             <div className="space-y-2">
-              <div ref={googleBtnRef} className="flex justify-center min-h-[44px]" />
+              <div key={mode} ref={googleBtnRef} className="flex justify-center min-h-[44px]" />
               {isGoogleLoading && (
                 <div className="text-center text-[11px] text-cyan-300 flex items-center justify-center gap-1.5">
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -594,16 +525,18 @@ export const AuthPage: React.FC = () => {
             </button>
           )}
 
-          <div className="flex items-center gap-3 text-[11px] text-slate-500">
-            <span className="flex-1 h-px bg-slate-800" />
-            <span>or with email</span>
-            <span className="flex-1 h-px bg-slate-800" />
-          </div>
+          {mode === 'signup' && (
+            <div className="flex items-center gap-3 text-[11px] text-slate-500">
+              <span className="flex-1 h-px bg-slate-800" />
+              <span>or with email</span>
+              <span className="flex-1 h-px bg-slate-800" />
+            </div>
+          )}
         </div>
 
-        {/* Email & Password Form */}
-        <form onSubmit={handleSubmit} className="space-y-3.5">
-          {mode === 'signup' && (
+        {/* Email & Password Form (Sign Up only) */}
+        {mode === 'signup' && (
+          <form onSubmit={handleSubmit} className="space-y-3.5">
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
                 Display Name
@@ -623,58 +556,39 @@ export const AuthPage: React.FC = () => {
                 />
               </div>
             </div>
-          )}
 
-          <div className="space-y-1">
-            <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-              Email Address
-            </label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="email"
-                autoComplete="email"
-                required
-                value={email}
-                onChange={e => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
-              />
-            </div>
-          </div>
-
-          {(mode === 'signup' || loginMethod === 'password') && (
             <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-                  Password
-                </label>
-                {mode === 'login' && (
-                  <button
-                    type="button"
-                    disabled={isSubmitting}
-                    onClick={() => {
-                      setLoginMethod('forgot');
-                      setPendingOtp(null);
-                      setErrorMsg(null);
-                      setInfoMsg(null);
-                    }}
-                    className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 transition-colors"
-                  >
-                    Forgot Password?
-                  </button>
-                )}
+              <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={e => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  className="w-full pl-10 pr-3 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
+                />
               </div>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
+                Password
+              </label>
               <div className="relative">
                 <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type={showPassword ? 'text' : 'password'}
-                  autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                  autoComplete="new-password"
                   required
-                  minLength={mode === 'signup' ? 6 : 1}
+                  minLength={6}
                   value={password}
                   onChange={e => setPassword(e.target.value)}
-                  placeholder={mode === 'signup' ? 'At least 6 characters' : 'Enter password'}
+                  placeholder="At least 6 characters"
                   className="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#080d1a] border border-slate-700/80 text-white placeholder-slate-500 text-xs focus:outline-none focus:border-cyan-400"
                 />
                 <button
@@ -687,60 +601,17 @@ export const AuthPage: React.FC = () => {
                 </button>
               </div>
             </div>
-          )}
 
-          <button
-            type="submit"
-            disabled={isSubmitting}
-            className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs sm:text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-60"
-          >
-            <span>
-              {isSubmitting
-                ? 'Please wait...'
-                : mode === 'signup'
-                ? 'Create Account'
-                : loginMethod === 'otp'
-                ? 'Send Login OTP'
-                : loginMethod === 'forgot'
-                ? 'Send Reset OTP'
-                : 'Sign In'}
-            </span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
-
-          {mode === 'login' && (
-            <div className="flex items-center justify-center gap-4 pt-1 flex-wrap">
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => {
-                  setLoginMethod(m => (m === 'password' ? 'otp' : 'password'));
-                  setPendingOtp(null);
-                  setErrorMsg(null);
-                  setInfoMsg(null);
-                }}
-                className="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300 transition-colors"
-              >
-                {loginMethod === 'password' ? 'Sign in with Email OTP instead' : 'Sign in with Password instead'}
-              </button>
-              {loginMethod === 'otp' && (
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={() => {
-                    setLoginMethod('forgot');
-                    setPendingOtp(null);
-                    setErrorMsg(null);
-                    setInfoMsg(null);
-                  }}
-                  className="text-[11px] font-semibold text-slate-400 hover:text-cyan-300 transition-colors"
-                >
-                  Forgot Password?
-                </button>
-              )}
-            </div>
-          )}
-        </form>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs sm:text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-60"
+            >
+              <span>{isSubmitting ? 'Please wait...' : 'Create Account'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

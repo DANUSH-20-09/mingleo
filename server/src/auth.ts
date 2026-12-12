@@ -989,7 +989,9 @@ export function createAuthRouter(): Router {
         body: {
           verified: true,
           email: user.email,
-          message: 'Email verified successfully! You can now log in.',
+          token: signSessionToken(user),
+          user: sanitizeUser(user),
+          message: 'Email verified successfully! Signing you in...',
         },
       };
     }
@@ -1048,7 +1050,9 @@ export function createAuthRouter(): Router {
         body: {
           verified: true,
           email: user.email,
-          message: 'Email verified successfully! You can now log in.',
+          token: signSessionToken(user),
+          user: sanitizeUser(user),
+          message: 'Email verified successfully! Signing you in...',
         },
       };
     }

@@ -282,13 +282,17 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     const secondMail = await capture2.json();
     assert.match(secondMail.otp, /^\d{6}$/);
 
-    // Verify with latest 6-digit OTP succeeds
+    // Verify with latest 6-digit OTP succeeds and returns verified session token
     const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'tester@mingleo.dev', otp: secondMail.otp, purpose: 'verify' }),
     });
     assert.equal(verifyRes.status, 200);
+    const verifyJson = await verifyRes.json();
+    assert.equal(verifyJson.verified, true);
+    assert.ok(verifyJson.token);
+    assert.equal(verifyJson.user.emailVerified, true);
 
     // Password login now succeeds
     const loginRes = await fetch(`${BASE_URL}/api/auth/login`, {
