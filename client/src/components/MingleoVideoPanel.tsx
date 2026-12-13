@@ -229,20 +229,25 @@ export const MingleoVideoPanel: React.FC<MingleoVideoPanelProps> = ({
         </div>
 
         {/* Screen Share Button */}
-        {isScreenShareSupported && onToggleScreenShare && (
+        {onToggleScreenShare && (
           <div className="flex flex-col items-center gap-1">
             <button
+              type="button"
+              disabled={!isScreenShareSupported && !isScreenSharing}
               onClick={onToggleScreenShare}
-              className={`w-11 h-11 rounded-full flex items-center justify-center transition-all ${
+              aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
+              className={`w-11 h-11 rounded-full flex items-center justify-center transition-all disabled:opacity-40 ${
                 isScreenSharing
                   ? 'bg-blue-600 text-white shadow-md shadow-blue-500/30'
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 shadow-sm'
               }`}
-              title={isScreenSharing ? 'Stop Screen Sharing' : 'Share Screen, Window or Tab'}
+              title={isScreenSharing ? 'Stop Screen Sharing' : 'Share Screen'}
             >
               <Monitor className="w-5 h-5" />
             </button>
-            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">Share</span>
+            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+              {isScreenSharing ? 'Stop' : 'Share'}
+            </span>
           </div>
         )}
 

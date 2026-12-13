@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { Socket } from 'socket.io-client';
 import { getIceConfiguration, VIDEO_QUALITY_PRESETS } from '../config/constants';
 import { WebRTCConnectionStatus, WebRTCDiagnostics } from '../types';
+import { getScreenShareCapability, startNativeScreenShareSession } from '../utils/nativeBridge';
 
 interface UseWebRTCProps {
   socket: Socket | null;
@@ -133,6 +134,7 @@ export function useWebRTC({
   const iceCandidatesQueue = useRef<RTCIceCandidateInit[]>([]);
   const iceWatchdogTimerRef = useRef<any>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
+  const nativeScreenSessionStopRef = useRef<(() => void) | null>(null);
   const statsIntervalRef = useRef<any>(null);
   const isAudioMutedRef = useRef<boolean>(false);
   const isVideoDisabledRef = useRef<boolean>(false);
@@ -154,12 +156,8 @@ export function useWebRTC({
     localStreamRef.current = localStream;
   }, [localStream]);
 
-  const isMobileDevice =
-    typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const isScreenShareSupported =
-    !isMobileDevice &&
-    typeof navigator !== 'undefined' &&
-    !!(navigator.mediaDevices && typeof navigator.mediaDevices.getDisplayMedia === 'function');
+  // Keep Screen Share visible on both desktop and mobile (Android/iPhone browsers & native wrappers).
+  const isScreenShareSupported = true;
 
   // Toggle Audio (Mute / Unmute) cleanly without mutating inside React state updaters
   const toggleAudio = useCallback((forceState?: boolean) => {
@@ -233,6 +231,14 @@ export function useWebRTC({
 
   // Stop Screen Sharing
   const stopScreenShare = useCallback(async () => {
+    if (nativeScreenSessionStopRef.current) {
+      try {
+        nativeScreenSessionStopRef.current();
+      } catch {
+        // ignore
+      }
+      nativeScreenSessionStopRef.current = null;
+    }
     if (screenStreamRef.current) {
       screenStreamRef.current.getTracks().forEach(track => track.stop());
       screenStreamRef.current = null;
@@ -277,23 +283,52 @@ export function useWebRTC({
 
   // Start Screen Sharing
   const startScreenShare = useCallback(async (): Promise<boolean> => {
-    if (!isScreenShareSupported) {
-      onScreenShareErrorRef.current?.('Screen sharing is not supported in this browser.');
+    const capability = getScreenShareCapability();
+
+    if (!capability.hasNativeCapture && !capability.hasBrowserDisplayMedia) {
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+      if (/iPhone|iPad|iPod/i.test(ua)) {
+        onScreenShareErrorRef.current?.(
+          'iPhone Safari does not allow system-wide screen capture across apps (like Instagram). Open Mingleo inside the native iOS app (ReplayKit Broadcast) to share your full screen.'
+        );
+      } else if (/Android/i.test(ua)) {
+        onScreenShareErrorRef.current?.(
+          'Full-device screen sharing across other apps requires the Mingleo Android app (MediaProjection) because Android Chrome does not expose system screen capture on this device.'
+        );
+      } else {
+        onScreenShareErrorRef.current?.('Screen sharing is not supported in this browser.');
+      }
       return false;
     }
 
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          cursor: 'always',
-        } as any,
-        audio: false
-      });
+      let displayStream: MediaStream;
+      if (capability.hasNativeCapture) {
+        const nativeSession = await startNativeScreenShareSession(() => {
+          void stopScreenShareRef.current();
+        });
+        nativeScreenSessionStopRef.current = nativeSession.stop;
+        displayStream = nativeSession.stream;
+      } else {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: {
+            cursor: 'always',
+          } as any,
+          audio: false
+        });
+      }
 
       const screenVideoTrack = displayStream.getVideoTracks()[0];
       if (!screenVideoTrack) {
         onScreenShareErrorRef.current?.('No screen video track was selected.');
         return false;
+      }
+      if ('contentHint' in screenVideoTrack) {
+        try {
+          (screenVideoTrack as any).contentHint = 'detail';
+        } catch {
+          // ignore
+        }
       }
 
       screenStreamRef.current = displayStream;
@@ -346,22 +381,57 @@ export function useWebRTC({
 
       return true;
     } catch (err: any) {
+      if (nativeScreenSessionStopRef.current) {
+        try {
+          nativeScreenSessionStopRef.current();
+        } catch {
+          // ignore
+        }
+        nativeScreenSessionStopRef.current = null;
+      }
       const errName = err?.name || '';
+      const rawMsg = String(err?.message || '').trim();
+      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
       if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'AbortError') {
         onScreenShareErrorRef.current?.('Screen sharing permission was denied or cancelled.');
+      } else if (errName === 'NotSupportedError' || /^not supported$/i.test(rawMsg)) {
+        if (/iPhone|iPad|iPod/i.test(ua)) {
+          onScreenShareErrorRef.current?.(
+            'iPhone Safari does not allow system-wide screen capture across apps. Use the Mingleo iOS native app (ReplayKit Broadcast) for full-device screen sharing.'
+          );
+        } else if (/Android/i.test(ua)) {
+          onScreenShareErrorRef.current?.(
+            'Android Chrome does not expose system screen capture across apps here. Use the Mingleo Android native app (MediaProjection) for full-device screen sharing.'
+          );
+        } else {
+          onScreenShareErrorRef.current?.(
+            'Screen sharing is unavailable or blocked in this browser window. Use standard desktop Chrome or Edge with screen-capture permission enabled.'
+          );
+        }
       } else {
-        console.warn('[WebRTC] Screen share unavailable:', err?.message || err);
-        onScreenShareErrorRef.current?.('Screen sharing is unavailable or blocked in this browser window.');
+        console.warn('[WebRTC] Screen share unavailable:', rawMsg || err);
+        onScreenShareErrorRef.current?.(
+          rawMsg || 'Screen sharing is unavailable or blocked in this browser window.'
+        );
       }
       return false;
     }
-  }, [isScreenShareSupported, matchData, socket, stopScreenShare]);
+  }, [matchData, socket, stopScreenShare]);
 
   // Cleanup WebRTC connection
   const cleanupConnection = useCallback(() => {
     if (iceWatchdogTimerRef.current) {
       clearTimeout(iceWatchdogTimerRef.current);
       iceWatchdogTimerRef.current = null;
+    }
+
+    if (nativeScreenSessionStopRef.current) {
+      try {
+        nativeScreenSessionStopRef.current();
+      } catch {
+        // ignore
+      }
+      nativeScreenSessionStopRef.current = null;
     }
 
     if (screenStreamRef.current) {
