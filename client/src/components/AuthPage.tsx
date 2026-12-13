@@ -426,7 +426,7 @@ export const AuthPage: React.FC = () => {
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <span>{infoMsg}</span>
             </div>
-            {unverifiedEmail && (
+            {unverifiedEmail && !(mode === 'signup' && pendingOtp) && (
               <button
                 type="button"
                 disabled={isResending}
@@ -446,7 +446,7 @@ export const AuthPage: React.FC = () => {
               <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
-            {unverifiedEmail && (
+            {unverifiedEmail && !(mode === 'signup' && pendingOtp) && (
               <button
                 type="button"
                 disabled={isResending || resendCooldownSec > 0}
