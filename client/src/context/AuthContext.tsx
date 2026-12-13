@@ -279,11 +279,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error('Password must be at least 6 non-space characters.');
       }
       const apiBase = resolveApiBaseUrl();
-      const res = await fetchWithTimeout(`${apiBase}/api/auth/signup`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: trimmedName, email: trimmedEmail, password }),
-      });
+      const res = await fetchWithTimeout(
+        `${apiBase}/api/auth/signup`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: trimmedName, email: trimmedEmail, password }),
+        },
+        30000
+      );
       const data = await parseJsonSafe(res);
       if (!res.ok) {
         throw new AuthRequestError(data?.error || `Could not create account (HTTP ${res.status}).`, {
@@ -357,11 +361,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const normalizedEmail = email.trim().toLowerCase();
       const cleanedOtp = otp.trim().replace(/\s+/g, '');
       const apiBase = resolveApiBaseUrl();
-      const res = await fetchWithTimeout(`${apiBase}/api/auth/verify-otp`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normalizedEmail, otp: cleanedOtp, purpose }),
-      });
+      const res = await fetchWithTimeout(
+        `${apiBase}/api/auth/verify-otp`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: normalizedEmail, otp: cleanedOtp, purpose }),
+        },
+        30000
+      );
       const data = await parseJsonSafe(res);
       if (!res.ok) {
         throw new Error(data?.error || `Invalid or expired OTP code (HTTP ${res.status}).`);
@@ -408,11 +416,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Please enter your email address first.');
     }
     const apiBase = resolveApiBaseUrl();
-    const res = await fetchWithTimeout(`${apiBase}/api/auth/resend-verification`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: normalizedEmail, purpose }),
-    });
+    const res = await fetchWithTimeout(
+      `${apiBase}/api/auth/resend-verification`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail, purpose }),
+      },
+      30000
+    );
     const data = await parseJsonSafe(res);
     if (!res.ok) {
       throw new Error(data?.error || `Could not resend verification email (HTTP ${res.status}).`);
@@ -476,11 +488,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Please enter your email address.');
     }
     const apiBase = resolveApiBaseUrl();
-    const res = await fetchWithTimeout(`${apiBase}/api/auth/forgot-password`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: normalizedEmail }),
-    });
+    const res = await fetchWithTimeout(
+      `${apiBase}/api/auth/forgot-password`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalizedEmail }),
+      },
+      30000
+    );
     const data = await parseJsonSafe(res);
     if (!res.ok) {
       throw new Error(data?.error || `Could not send reset OTP (HTTP ${res.status}).`);

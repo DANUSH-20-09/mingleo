@@ -1,6 +1,7 @@
 import test, { describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -480,6 +481,89 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
       assert.match(expJson.error, /expired/i);
     } finally {
       ttlProc.kill('SIGTERM');
+    }
+  });
+
+  test('Unresponsive SMTP times out fast without hanging and concurrent duplicate signups are locked', async () => {
+    const blackholeSockets = new Set();
+    const blackholeSmtp = net.createServer(socket => {
+      blackholeSockets.add(socket);
+      socket.on('close', () => blackholeSockets.delete(socket));
+      // Intentionally accept TCP connection and send no SMTP greeting to simulate firewall blackhole
+    });
+    await new Promise(resolve => blackholeSmtp.listen(0, '127.0.0.1', resolve));
+    const blackholePort = blackholeSmtp.address().port;
+
+    const smtpTestPort = 5112;
+    const smtpTestUrl = `http://127.0.0.1:${smtpTestPort}`;
+    const smtpProc = spawn('node', ['dist/index.js'], {
+      cwd: serverDir,
+      env: {
+        ...process.env,
+        PORT: String(smtpTestPort),
+        NODE_ENV: 'test',
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_KEY: '',
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(blackholePort),
+        SMTP_SECURE: 'false',
+        SMTP_USER: 'sender@mingleo.dev',
+        SMTP_PASS: 'app_pass_secret',
+        MINGLEO_SMTP_TIMEOUT_MS: '700',
+        ADMIN_KEY,
+        MINGLEO_TEST_EMAIL_CAPTURE: '0',
+      },
+      stdio: 'ignore',
+    });
+
+    try {
+      await waitForServer(smtpTestUrl);
+
+      const badEmailRes = await fetch(`${smtpTestUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Tester', email: 'not-an-email', password: 'Password123!' }),
+      });
+      assert.equal(badEmailRes.status, 400);
+
+      const t0 = Date.now();
+      const [res1, res2] = await Promise.all([
+        fetch(`${smtpTestUrl}/api/auth/signup`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'Race User', email: 'timeout@mingleo.dev', password: 'Password123!' }),
+        }),
+        new Promise(resolve =>
+          setTimeout(() => {
+            resolve(
+              fetch(`${smtpTestUrl}/api/auth/signup`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: 'Race User', email: 'timeout@mingleo.dev', password: 'Password123!' }),
+              })
+            );
+          }, 100)
+        ),
+      ]);
+      const elapsedMs = Date.now() - t0;
+      assert.ok(elapsedMs < 3500, `Expected blackholed SMTP signup to fail fast (<3500ms), took ${elapsedMs}ms`);
+
+      const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+      assert.deepEqual(statuses, [429, 503], `Expected one 429 in-flight lock and one 503 fast SMTP failure, got ${statuses}`);
+
+      const body1 = await res1.json();
+      const body2 = await res2.json();
+      const err503 = res1.status === 503 ? body1.error : body2.error;
+      assert.match(err503, /timed out|blocked|unable to reach/i);
+
+      const usersCheck = await fetch(`${smtpTestUrl}/api/auth/users`, {
+        headers: { 'x-admin-key': ADMIN_KEY },
+      }).then(r => r.json());
+      assert.equal(usersCheck.count, 0, 'Failed OTP dispatch must not leave an unverified ghost account');
+    } finally {
+      smtpProc.kill('SIGTERM');
+      for (const s of blackholeSockets) s.destroy();
+      await new Promise(resolve => blackholeSmtp.close(resolve));
     }
   });
 

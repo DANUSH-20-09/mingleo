@@ -41,11 +41,23 @@ export const AuthPage: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [unverifiedEmail, setUnverifiedEmail] = useState<string | null>(null);
+  const [resendCooldownSec, setResendCooldownSec] = useState(0);
 
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const loginWithGoogleRef = useRef(loginWithGoogle);
   loginWithGoogleRef.current = loginWithGoogle;
   const initializedGoogleClientRef = useRef<string>('');
+  const submitLockRef = useRef(false);
+  const verifyLockRef = useRef(false);
+  const resendLockRef = useRef(false);
+
+  useEffect(() => {
+    if (resendCooldownSec <= 0) return;
+    const timer = setInterval(() => {
+      setResendCooldownSec(prev => (prev > 1 ? prev - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [resendCooldownSec]);
 
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
@@ -227,7 +239,7 @@ export const AuthPage: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (mode !== 'signup') return;
+    if (mode !== 'signup' || submitLockRef.current) return;
     setErrorMsg(null);
     setInfoMsg(null);
     if (name.trim().length < 2) {
@@ -238,6 +250,7 @@ export const AuthPage: React.FC = () => {
       setErrorMsg('Password must be at least 6 non-space characters.');
       return;
     }
+    submitLockRef.current = true;
     setIsSubmitting(true);
     try {
       const res = await signup(name.trim(), email.trim(), password);
@@ -246,6 +259,7 @@ export const AuthPage: React.FC = () => {
       setOtpCode('');
       setEmail(res.email);
       setPassword('');
+      setResendCooldownSec(30);
       setInfoMsg(res.message);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Sign up failed. Please try again.');
@@ -257,12 +271,14 @@ export const AuthPage: React.FC = () => {
         setUnverifiedEmail(null);
       }
     } finally {
+      submitLockRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (verifyLockRef.current) return;
     const targetEmail = (pendingOtp?.email || unverifiedEmail || email).trim().toLowerCase();
     const cleanedOtp = otpCode.trim().replace(/\s+/g, '');
     if (!targetEmail || !/^\d{6}$/.test(cleanedOtp)) {
@@ -270,6 +286,7 @@ export const AuthPage: React.FC = () => {
       return;
     }
 
+    verifyLockRef.current = true;
     setErrorMsg(null);
     setInfoMsg(null);
     setIsVerifyingOtp(true);
@@ -283,28 +300,38 @@ export const AuthPage: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(err?.message || 'Invalid or expired OTP code.');
     } finally {
+      verifyLockRef.current = false;
       setIsVerifyingOtp(false);
     }
   };
 
   const handleResendVerification = async () => {
+    if (resendLockRef.current) return;
     const targetEmail = (pendingOtp?.email || unverifiedEmail || email).trim();
     if (!targetEmail) {
       setErrorMsg('Please enter your email address first.');
       return;
     }
+    resendLockRef.current = true;
     setIsResending(true);
     setErrorMsg(null);
     try {
       const res = await resendVerification(targetEmail, 'verify');
       setInfoMsg(res.message);
+      setResendCooldownSec(30);
       if (res.alreadyVerified) {
         setUnverifiedEmail(null);
         setPendingOtp(null);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not resend verification OTP.');
+      const msg = err?.message || 'Could not resend verification OTP.';
+      setErrorMsg(msg);
+      const waitMatch = /wait (\d+)s/i.exec(msg);
+      if (waitMatch) {
+        setResendCooldownSec(Number(waitMatch[1]) || 30);
+      }
     } finally {
+      resendLockRef.current = false;
       setIsResending(false);
     }
   };
@@ -467,14 +494,31 @@ export const AuthPage: React.FC = () => {
               aria-label="6-digit OTP verification code"
               className="w-full py-2.5 px-3 rounded-xl bg-[#0c1222] border border-slate-700 text-center font-mono text-lg tracking-[0.4em] text-cyan-300 placeholder-slate-600 focus:outline-none focus:border-cyan-400"
             />
-            <button
-              type="submit"
-              disabled={isVerifyingOtp || otpCode.length !== 6}
-              className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
-            >
-              <span>{isVerifyingOtp ? 'Verifying...' : 'Verify OTP'}</span>
-              <ArrowRight className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                disabled={isVerifyingOtp || otpCode.length !== 6}
+                className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-50"
+              >
+                <span>{isVerifyingOtp ? 'Verifying...' : 'Verify OTP'}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                disabled={isResending || resendCooldownSec > 0}
+                onClick={handleResendVerification}
+                className="py-2.5 px-3 rounded-xl bg-[#0c1222] hover:bg-slate-800 border border-slate-700 text-slate-200 font-semibold text-[11px] flex items-center gap-1.5 transition-colors disabled:opacity-50 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
+                <span>
+                  {isResending
+                    ? 'Sending...'
+                    : resendCooldownSec > 0
+                    ? `Resend (${resendCooldownSec}s)`
+                    : 'Resend OTP'}
+                </span>
+              </button>
+            </div>
           </form>
         )}
 
@@ -607,8 +651,17 @@ export const AuthPage: React.FC = () => {
               disabled={isSubmitting}
               className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-xs sm:text-sm shadow-lg shadow-cyan-500/20 flex items-center justify-center gap-2 transition-all disabled:opacity-60"
             >
-              <span>{isSubmitting ? 'Please wait...' : 'Create Account'}</span>
-              <ArrowRight className="w-4 h-4" />
+              {isSubmitting ? (
+                <>
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                  <span>Creating account &amp; sending OTP...</span>
+                </>
+              ) : (
+                <>
+                  <span>Create Account</span>
+                  <ArrowRight className="w-4 h-4" />
+                </>
+              )}
             </button>
           </form>
         )}

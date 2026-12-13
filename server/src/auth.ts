@@ -327,6 +327,7 @@ async function saveUserToStore(user: AuthUser): Promise<void> {
 
 export function createAuthRouter(): Router {
   const router = Router();
+  const inFlightOtpDispatches = new Set<string>();
 
   // Public Google Client ID config for frontend GSI button
   router.get('/config', (_req: Request, res: Response) => {
@@ -440,121 +441,143 @@ export function createAuthRouter(): Router {
     purpose: OtpEmailPurpose,
     signupPassword?: string
   ): Promise<{ sent: boolean; channel: string; error?: string; statusCode?: number }> {
-    const now = Date.now();
-    const otpTtlMs = getOtpTtlMs();
-    if (isDirectMailerConfigured()) {
-      const otp = generateOtpCode();
-      user.verificationTokenHash = hashOtp(user.email, otp);
-      user.verificationExpiresAt = now + otpTtlMs;
-      user.verificationSentAt = now;
-      user.otpAttempts = 0;
+    const emailKey = user.email.trim().toLowerCase();
+    if (inFlightOtpDispatches.has(emailKey)) {
+      return {
+        sent: false,
+        channel: 'locked',
+        error: 'An OTP email is already being sent to this address. Please wait a few seconds.',
+        statusCode: 429,
+      };
+    }
 
-      const sendResult = await sendVerificationEmail({
-        to: user.email,
-        name: user.name,
-        otp,
-        purpose,
-      });
-      if (!sendResult.sent) {
+    inFlightOtpDispatches.add(emailKey);
+    try {
+      const now = Date.now();
+      const otpTtlMs = getOtpTtlMs();
+      let smtpNetworkFailureError: string | null = null;
+
+      if (isDirectMailerConfigured()) {
+        const otp = generateOtpCode();
+        user.verificationTokenHash = hashOtp(emailKey, otp);
+        user.verificationExpiresAt = now + otpTtlMs;
+        user.verificationSentAt = now;
+        user.otpAttempts = 0;
+
+        const sendResult = await sendVerificationEmail({
+          to: emailKey,
+          name: user.name,
+          otp,
+          purpose,
+        });
+        if (sendResult.sent) {
+          return { sent: true, channel: sendResult.channel || 'mailer' };
+        }
+
+        // Never leave an unsent OTP hash active if delivery failed
+        user.verificationTokenHash = undefined;
+        user.verificationExpiresAt = undefined;
+
+        if (!sendResult.networkBlocked) {
+          return {
+            sent: false,
+            channel: 'mailer',
+            error: sendResult.error || 'Could not send OTP email.',
+            statusCode: 503,
+          };
+        }
+        smtpNetworkFailureError =
+          sendResult.error || 'Unable to reach SMTP mail server from this host.';
+      }
+
+      const supabaseAuth = createEphemeralSupabaseAuthClient();
+      if (!supabaseAuth) {
         return {
           sent: false,
-          channel: 'mailer',
-          error: sendResult.error || 'Could not send OTP email.',
+          channel: smtpNetworkFailureError ? 'mailer' : 'none',
+          error:
+            smtpNetworkFailureError ||
+            'OTP email service is not configured on this server. Add RESEND_API_KEY or Gmail SMTP credentials in Render environment variables.',
           statusCode: 503,
         };
       }
-      return { sent: true, channel: sendResult.channel || 'mailer' };
-    }
 
-    const supabaseAuth = createEphemeralSupabaseAuthClient();
-    if (!supabaseAuth) {
-      return {
-        sent: false,
-        channel: 'none',
-        error:
-          'OTP email service is not configured on this server. Add Gmail SMTP (SMTP_USER + SMTP_PASS) or RESEND_API_KEY in Render environment variables.',
-        statusCode: 503,
-      };
-    }
-
-    if (purpose === 'login' || purpose === 'reset') {
-      const { error } = await supabaseAuth.auth.signInWithOtp({
-        email: user.email,
-        options: { shouldCreateUser: false },
-      });
-      if (error) {
-        const mapped = mapSupabaseEmailError(error);
-        return {
-          sent: false,
-          channel: 'supabase',
-          error: mapped.message,
-          statusCode: mapped.statusCode,
-        };
-      }
-      user.verificationTokenHash = undefined;
-      user.verificationExpiresAt = now + otpTtlMs;
-      user.verificationSentAt = now;
-      user.otpAttempts = 0;
-      return { sent: true, channel: 'supabase' };
-    }
-
-    if (signupPassword) {
-      const { data, error } = await supabaseAuth.auth.signUp({
-        email: user.email,
-        password: signupPassword,
-        options: {
-          data: { name: user.name },
-        },
-      });
-      if (error) {
-        const mapped = mapSupabaseEmailError(error);
-        return {
-          sent: false,
-          channel: 'supabase',
-          error: mapped.message,
-          statusCode: mapped.statusCode,
-        };
-      }
-      if (Array.isArray(data?.user?.identities) && data.user.identities.length === 0) {
-        const { error: resendErr } = await supabaseAuth.auth.resend({
-          type: 'signup',
-          email: user.email,
-        });
-        if (resendErr) {
-          const mapped = mapSupabaseEmailError(resendErr);
+      const formatFallbackFailure = (err: { message?: string; status?: number }) => {
+        const mapped = mapSupabaseEmailError(err);
+        if (smtpNetworkFailureError && mapped.statusCode === 429) {
           return {
-            sent: false,
+            sent: false as const,
             channel: 'supabase',
-            error: mapped.message,
-            statusCode: mapped.statusCode,
+            error:
+              'SMTP ports (465/587) are blocked or timed out on this host, and the Supabase fallback mailer hit its rate limit (max 2 emails/hour). Configure RESEND_API_KEY (HTTPS API) in Render or Continue with Google.',
+            statusCode: 429,
           };
         }
+        return {
+          sent: false as const,
+          channel: 'supabase',
+          error: mapped.message,
+          statusCode: mapped.statusCode,
+        };
+      };
+
+      if (purpose === 'login' || purpose === 'reset') {
+        const { error } = await supabaseAuth.auth.signInWithOtp({
+          email: emailKey,
+          options: { shouldCreateUser: false },
+        });
+        if (error) {
+          return formatFallbackFailure(error);
+        }
+        user.verificationTokenHash = undefined;
+        user.verificationExpiresAt = now + otpTtlMs;
+        user.verificationSentAt = now;
+        user.otpAttempts = 0;
+        return { sent: true, channel: 'supabase' };
+      }
+
+      if (signupPassword) {
+        const { data, error } = await supabaseAuth.auth.signUp({
+          email: emailKey,
+          password: signupPassword,
+          options: {
+            data: { name: user.name },
+          },
+        });
+        if (error) {
+          return formatFallbackFailure(error);
+        }
+        if (Array.isArray(data?.user?.identities) && data.user.identities.length === 0) {
+          const { error: resendErr } = await supabaseAuth.auth.resend({
+            type: 'signup',
+            email: emailKey,
+          });
+          if (resendErr) {
+            return formatFallbackFailure(resendErr);
+          }
+        }
+        user.verificationTokenHash = undefined;
+        user.verificationExpiresAt = now + otpTtlMs;
+        user.verificationSentAt = now;
+        user.otpAttempts = 0;
+        return { sent: true, channel: 'supabase' };
+      }
+
+      const { error: resendError } = await supabaseAuth.auth.resend({
+        type: 'signup',
+        email: emailKey,
+      });
+      if (resendError) {
+        return formatFallbackFailure(resendError);
       }
       user.verificationTokenHash = undefined;
       user.verificationExpiresAt = now + otpTtlMs;
       user.verificationSentAt = now;
       user.otpAttempts = 0;
       return { sent: true, channel: 'supabase' };
+    } finally {
+      inFlightOtpDispatches.delete(emailKey);
     }
-
-    const { error: resendError } = await supabaseAuth.auth.resend({
-      type: 'signup',
-      email: user.email,
-    });
-    if (resendError) {
-      const mapped = mapSupabaseEmailError(resendError);
-      return {
-        sent: false,
-        channel: 'supabase',
-        error: mapped.message,
-        statusCode: mapped.statusCode,
-      };
-    }
-    user.verificationTokenHash = undefined;
-    user.verificationExpiresAt = now + otpTtlMs;
-    user.verificationSentAt = now;
-    user.otpAttempts = 0;
-    return { sent: true, channel: 'supabase' };
   }
 
   // Test-only inspection endpoint (never enabled in production unless MINGLEO_TEST_EMAIL_CAPTURE === '1')
@@ -1220,15 +1243,13 @@ export function createAuthRouter(): Router {
         return res.status(401).json({ error: 'Invalid email or password.' });
       }
 
-      if (!user.emailVerified) {
-        // Check if Supabase Auth confirmed this user externally
-        if (!isDirectMailerConfigured()) {
-          const supabaseAuth = createEphemeralSupabaseAuthClient();
-          if (supabaseAuth) {
-            const { data } = await supabaseAuth.auth.signInWithPassword({ email, password });
-            if (data?.user?.email_confirmed_at) {
-              user.emailVerified = true;
-            }
+      if (!user.emailVerified && !user.verificationTokenHash) {
+        // Check if Supabase Auth confirmed this user externally via fallback flow
+        const supabaseAuth = createEphemeralSupabaseAuthClient();
+        if (supabaseAuth) {
+          const { data } = await supabaseAuth.auth.signInWithPassword({ email, password });
+          if (data?.user?.email_confirmed_at) {
+            user.emailVerified = true;
           }
         }
       }

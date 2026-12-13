@@ -13,6 +13,8 @@ export interface EmailSendResult {
   sent: boolean;
   channel?: 'test_capture' | 'resend' | 'smtp';
   notConfigured?: boolean;
+  networkBlocked?: boolean;
+  timedOut?: boolean;
   error?: string;
 }
 
@@ -131,6 +133,107 @@ export function isDirectMailerConfigured(): boolean {
   return getEmailTransportMode() !== 'supabase_fallback';
 }
 
+function resolveSmtpAttemptTimeoutMs(): number {
+  const override = Number(cleanEnv(process.env.MINGLEO_SMTP_TIMEOUT_MS));
+  if (Number.isFinite(override) && override >= 300 && override <= 15000) {
+    return override;
+  }
+  return 5500;
+}
+
+function isSmtpNetworkFailure(err: any): { networkBlocked: boolean; timedOut: boolean; authFailed: boolean } {
+  const code = String(err?.code || '').toUpperCase();
+  const message = String(err?.message || '').toLowerCase();
+  const responseCode = Number(err?.responseCode || 0);
+  const authFailed = code === 'EAUTH' || responseCode === 535 || message.includes('invalid login') || message.includes('username and password not accepted');
+  const timedOut =
+    code === 'ETIMEDOUT' ||
+    code === 'ESOCKETTIMEDOUT' ||
+    message.includes('timed out') ||
+    message.includes('timeout') ||
+    message.includes('greeting never received');
+  const networkBlocked =
+    timedOut ||
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNRESET' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ENETUNREACH' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ENOTFOUND';
+  return { networkBlocked: networkBlocked && !authFailed, timedOut, authFailed };
+}
+
+function parseSmtpUrlTransport(
+  rawUrl: string
+): { host: string; port: number; secure: boolean; auth?: { user: string; pass: string } } | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (!parsed.hostname) return null;
+    const secure = parsed.protocol === 'smtps:';
+    const port = Number(parsed.port) || (secure ? 465 : 587);
+    const user = parsed.username ? decodeURIComponent(parsed.username) : '';
+    const pass = parsed.password ? decodeURIComponent(parsed.password) : '';
+    return {
+      host: parsed.hostname,
+      port,
+      secure,
+      auth: user ? { user, pass } : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function sendViaSmtpWithTimeout(
+  transportInput: string | { host: string; port: number; secure: boolean; auth?: { user: string; pass: string } },
+  mailOptions: { from: string; to: string; subject: string; text: string; html: string },
+  timeoutMs: number
+): Promise<void> {
+  const timeoutOpts = {
+    connectionTimeout: Math.min(4500, timeoutMs),
+    greetingTimeout: Math.min(4500, timeoutMs),
+    socketTimeout: timeoutMs,
+    dnsTimeout: Math.min(3500, timeoutMs),
+  };
+
+  const resolvedObj = typeof transportInput === 'string' ? parseSmtpUrlTransport(transportInput) : transportInput;
+  const transporter = resolvedObj
+    ? nodemailer.createTransport({
+        ...resolvedObj,
+        ...timeoutOpts,
+      })
+    : nodemailer.createTransport(transportInput as string);
+
+  let timer: NodeJS.Timeout | null = null;
+  const sendPromise = transporter.sendMail(mailOptions);
+  // Prevent unhandled rejection if sendMail rejects after watchdog timeout closes the socket.
+  sendPromise.catch(() => {});
+
+  const watchdogPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      const timeoutErr = new Error(`SMTP request timed out after ${timeoutMs}ms`);
+      (timeoutErr as any).code = 'ETIMEDOUT';
+      try {
+        transporter.close();
+      } catch {
+        // Ignore close errors during timeout cleanup
+      }
+      reject(timeoutErr);
+    }, timeoutMs);
+  });
+
+  try {
+    await Promise.race([sendPromise, watchdogPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    try {
+      transporter.close();
+    } catch {
+      // Ignore transporter cleanup error
+    }
+  }
+}
+
 export async function sendVerificationEmail(payload: VerificationEmailPayload): Promise<EmailSendResult> {
   const normalizedTo = payload.to.trim().toLowerCase();
   const { subject, text, html, purpose } = buildOtpEmailContent(payload);
@@ -163,6 +266,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
           html,
           text,
         }),
+        signal: AbortSignal.timeout(10_000),
       });
       if (!res.ok) {
         const errBody: any = await res.json().catch(() => null);
@@ -171,7 +275,15 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
       }
       return { sent: true, channel: 'resend' };
     } catch (err: any) {
-      return { sent: false, error: err?.message || 'Could not reach Resend email service.' };
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return {
+        sent: false,
+        timedOut,
+        networkBlocked: timedOut,
+        error: timedOut
+          ? 'Resend email request timed out. Please try again.'
+          : err?.message || 'Could not reach Resend email service.',
+      };
     }
   }
 
@@ -184,35 +296,88 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
   }
 
   if (smtpUrl || smtpHost) {
-    const smtpPort = Number(cleanEnv(process.env.SMTP_PORT)) || (smtpHost === 'smtp.gmail.com' ? 465 : 587);
-    const smtpSecure = cleanEnv(process.env.SMTP_SECURE)
+    const explicitPort = Number(cleanEnv(process.env.SMTP_PORT));
+    const hasExplicitPort = Number.isFinite(explicitPort) && explicitPort > 0;
+    const primaryPort = hasExplicitPort ? explicitPort : smtpHost === 'smtp.gmail.com' ? 465 : 587;
+    const primarySecure = cleanEnv(process.env.SMTP_SECURE)
       ? cleanEnv(process.env.SMTP_SECURE).toLowerCase() === 'true'
-      : smtpPort === 465;
+      : primaryPort === 465;
     const from =
       cleanEnv(process.env.EMAIL_FROM || process.env.SMTP_FROM) ||
       (smtpUser ? `Mingleo <${smtpUser}>` : 'Mingleo <no-reply@mingleo.app>');
 
-    try {
-      const transporter = smtpUrl
-        ? nodemailer.createTransport(smtpUrl)
-        : nodemailer.createTransport({
-            host: smtpHost,
-            port: smtpPort,
-            secure: smtpSecure,
-            auth: smtpUser && smtpPass ? { user: smtpUser, pass: smtpPass } : undefined,
-          });
+    const mailOptions = {
+      from,
+      to: normalizedTo,
+      subject,
+      text,
+      html,
+    };
 
-      await transporter.sendMail({
-        from,
-        to: normalizedTo,
-        subject,
-        text,
-        html,
+    const timeoutMs = resolveSmtpAttemptTimeoutMs();
+    const attempts: Array<{
+      label: string;
+      transport: string | { host: string; port: number; secure: boolean; auth?: { user: string; pass: string } };
+    }> = [];
+
+    if (smtpUrl) {
+      attempts.push({ label: 'smtp-url', transport: smtpUrl });
+    } else {
+      const auth = smtpUser && smtpPass ? { user: smtpUser, pass: smtpPass } : undefined;
+      attempts.push({
+        label: `${smtpHost}:${primaryPort}`,
+        transport: { host: smtpHost, port: primaryPort, secure: primarySecure, auth },
       });
-      return { sent: true, channel: 'smtp' };
-    } catch (err: any) {
-      return { sent: false, error: err?.message || 'SMTP verification OTP email delivery failed.' };
+      if (smtpHost === 'smtp.gmail.com' && !hasExplicitPort && primaryPort === 465) {
+        attempts.push({
+          label: `${smtpHost}:587`,
+          transport: { host: smtpHost, port: 587, secure: false, auth },
+        });
+      }
     }
+
+    let lastFailure: { networkBlocked: boolean; timedOut: boolean; authFailed: boolean; code: string; message: string } | null = null;
+    for (const attempt of attempts) {
+      try {
+        await sendViaSmtpWithTimeout(attempt.transport, mailOptions, timeoutMs);
+        return { sent: true, channel: 'smtp' };
+      } catch (err: any) {
+        const analysis = isSmtpNetworkFailure(err);
+        lastFailure = {
+          ...analysis,
+          code: String(err?.code || 'ERR_SMTP'),
+          message: String(err?.message || 'SMTP verification OTP email delivery failed.'),
+        };
+        console.warn(`[Mailer] SMTP attempt failed (${attempt.label}, code=${lastFailure.code})`);
+        if (analysis.authFailed || !analysis.networkBlocked) {
+          break;
+        }
+      }
+    }
+
+    if (lastFailure?.authFailed) {
+      return {
+        sent: false,
+        networkBlocked: false,
+        timedOut: false,
+        error: 'SMTP authentication failed. Check SMTP_USER and Gmail App Password (SMTP_PASS) in server environment variables.',
+      };
+    }
+
+    if (lastFailure?.networkBlocked) {
+      return {
+        sent: false,
+        networkBlocked: true,
+        timedOut: lastFailure.timedOut,
+        error:
+          'Unable to reach the SMTP mail server from this host (ports 465/587 blocked or timed out). Configure RESEND_API_KEY (HTTPS API) in Render or try again.',
+      };
+    }
+
+    return {
+      sent: false,
+      error: lastFailure?.message || 'SMTP verification OTP email delivery failed.',
+    };
   }
 
   return {
