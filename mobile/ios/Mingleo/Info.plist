@@ -22,6 +22,17 @@
 	<string>1</string>
 	<key>MingleoAppURL</key>
 	<string>https://mingleo.netlify.app</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.mingleo.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mingleo</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Mingleo needs camera access for live 1-on-1 video chat with strangers.</string>
 	<key>NSMicrophoneUsageDescription</key>

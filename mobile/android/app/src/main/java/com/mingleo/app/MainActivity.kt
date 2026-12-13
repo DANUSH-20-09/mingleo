@@ -22,6 +22,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -229,7 +230,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         registerScreenShareReceiver()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (::webView.isInitialized && webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    // Minimize instead of closing active call / screen-share foreground service
+                    moveTaskToBack(true)
+                }
+            }
+        })
         webView.loadUrl(BuildConfig.MINGLEO_APP_URL)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     private fun handleWebRtcPermissionRequest(request: PermissionRequest) {

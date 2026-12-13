@@ -16,10 +16,18 @@ private enum BroadcastIPC {
     static let notifyRequestStop = "com.mingleo.app.broadcast.requestStop" as CFString
 }
 
-final class ViewController: UIViewController, WKScriptMessageHandler, WKUIDelegate, WKNavigationDelegate {
+final class ViewController: UIViewController,
+    WKScriptMessageHandler,
+    WKUIDelegate,
+    WKNavigationDelegate,
+    RPBroadcastActivityViewControllerDelegate,
+    RPBroadcastControllerDelegate {
+
     private var webView: WKWebView!
     private var broadcastPickerView: RPSystemBroadcastPickerView?
+    private var broadcastController: RPBroadcastController?
     private var loopbackServer: LoopbackWebSocketServer?
+    private let frameReadQueue = DispatchQueue(label: "com.mingleo.app.frameRead")
     private var isBroadcasting = false
     private var isWaitingPickerStart = false
 
@@ -132,11 +140,13 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKUIDelega
     }
 
     private func configureBroadcastPicker() {
+        // Keep picker non-hidden (low alpha) so programmatic system-broadcast trigger works reliably on physical iPhones
         let picker = RPSystemBroadcastPickerView(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
         picker.preferredExtension = BroadcastIPC.broadcastExtensionBundleId
         picker.showsMicrophoneButton = false
-        picker.isHidden = true
-        picker.alpha = 0.01
+        picker.isHidden = false
+        picker.alpha = 0.02
+        picker.isUserInteractionEnabled = false
         view.addSubview(picker)
         broadcastPickerView = picker
     }
@@ -171,31 +181,100 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKUIDelega
         clearStopFlag()
         isWaitingPickerStart = true
 
-        guard let picker = broadcastPickerView else {
-            isWaitingPickerStart = false
-            evaluateJS(
-                "window.__mingleoNativeScreenShareError && " +
-                "window.__mingleoNativeScreenShareError('UNSUPPORTED', 'ReplayKit picker is unavailable.');"
-            )
-            return
-        }
-
-        for subview in picker.subviews {
-            if let button = subview as? UIButton {
-                button.sendActions(for: .touchUpInside)
-                return
+        if let picker = broadcastPickerView {
+            for subview in picker.subviews {
+                if let button = subview as? UIButton {
+                    button.sendActions(for: .touchUpInside)
+                    return
+                }
             }
         }
 
-        isWaitingPickerStart = false
-        evaluateJS(
-            "window.__mingleoNativeScreenShareError && " +
-            "window.__mingleoNativeScreenShareError('UNSUPPORTED', 'Could not open iOS Screen Broadcast picker.');"
-        )
+        presentBroadcastActivityFallback()
+    }
+
+    private func presentBroadcastActivityFallback() {
+        RPBroadcastActivityViewController.load(
+            withPreferredExtension: BroadcastIPC.broadcastExtensionBundleId
+        ) { [weak self] activityVC, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let error {
+                    self.isWaitingPickerStart = false
+                    let msg = error.localizedDescription.replacingOccurrences(of: "'", with: "\\'")
+                    self.evaluateJS(
+                        "window.__mingleoNativeScreenShareError && " +
+                        "window.__mingleoNativeScreenShareError('UNSUPPORTED', '\(msg)');"
+                    )
+                    return
+                }
+                guard let activityVC else {
+                    self.isWaitingPickerStart = false
+                    self.evaluateJS(
+                        "window.__mingleoNativeScreenShareError && " +
+                        "window.__mingleoNativeScreenShareError('UNSUPPORTED', 'ReplayKit Broadcast Extension is not installed.');"
+                    )
+                    return
+                }
+                activityVC.delegate = self
+                if let popover = activityVC.popoverPresentationController {
+                    popover.sourceView = self.view
+                    popover.sourceRect = CGRect(x: self.view.bounds.midX, y: self.view.bounds.maxY - 60, width: 1, height: 1)
+                }
+                self.present(activityVC, animated: true)
+            }
+        }
+    }
+
+    // MARK: - RPBroadcastActivityViewControllerDelegate & RPBroadcastControllerDelegate
+    func broadcastActivityViewController(
+        _ broadcastActivityViewController: RPBroadcastActivityViewController,
+        didFinishWith broadcastController: RPBroadcastController?,
+        error: Error?
+    ) {
+        broadcastActivityViewController.dismiss(animated: true) { [weak self] in
+            guard let self else { return }
+            if let error {
+                self.isWaitingPickerStart = false
+                let code = (error as NSError).code == RPRecordingErrorCode.userDeclined.rawValue ? "CANCELLED" : "FAILED"
+                let msg = error.localizedDescription.replacingOccurrences(of: "'", with: "\\'")
+                self.evaluateJS(
+                    "window.__mingleoNativeScreenShareError && " +
+                    "window.__mingleoNativeScreenShareError('\(code)', '\(msg)');"
+                )
+                return
+            }
+            guard let controller = broadcastController else {
+                self.isWaitingPickerStart = false
+                return
+            }
+            controller.delegate = self
+            self.broadcastController = controller
+            controller.startBroadcast { [weak self] startError in
+                if let startError {
+                    self?.isWaitingPickerStart = false
+                    let msg = startError.localizedDescription.replacingOccurrences(of: "'", with: "\\'")
+                    self?.evaluateJS(
+                        "window.__mingleoNativeScreenShareError && " +
+                        "window.__mingleoNativeScreenShareError('FAILED', '\(msg)');"
+                    )
+                }
+            }
+        }
+    }
+
+    func broadcastController(_ broadcastController: RPBroadcastController, didFinishWithError error: Error?) {
+        DispatchQueue.main.async { [weak self] in
+            self?.handleBroadcastStopped()
+        }
     }
 
     private func requestBroadcastStop() {
         writeStopFlag()
+        if let controller = broadcastController, controller.isBroadcasting {
+            controller.finishBroadcast { _ in }
+        }
+        broadcastController = nil
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName(BroadcastIPC.notifyRequestStop),
@@ -219,7 +298,7 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKUIDelega
         let frameCallback: CFNotificationCallback = { _, observerPtr, _, _, _ in
             guard let observerPtr else { return }
             let vc = Unmanaged<ViewController>.fromOpaque(observerPtr).takeUnretainedValue()
-            DispatchQueue.main.async { vc.forwardLatestSharedFrame() }
+            vc.forwardLatestSharedFrame()
         }
         let stoppedCallback: CFNotificationCallback = { _, observerPtr, _, _, _ in
             guard let observerPtr else { return }
@@ -265,19 +344,22 @@ final class ViewController: UIViewController, WKScriptMessageHandler, WKUIDelega
     }
 
     private func forwardLatestSharedFrame() {
-        guard isBroadcasting,
-              let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BroadcastIPC.appGroupId) else {
-            return
+        frameReadQueue.async { [weak self] in
+            guard let self, self.isBroadcasting,
+                  let containerURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: BroadcastIPC.appGroupId) else {
+                return
+            }
+            let frameURL = containerURL.appendingPathComponent(BroadcastIPC.frameFileName)
+            guard let data = try? Data(contentsOf: frameURL), !data.isEmpty else { return }
+            self.loopbackServer?.broadcastBinaryFrame(data)
         }
-        let frameURL = containerURL.appendingPathComponent(BroadcastIPC.frameFileName)
-        guard let data = try? Data(contentsOf: frameURL), !data.isEmpty else { return }
-        loopbackServer?.broadcastBinaryFrame(data)
     }
 
     private func handleBroadcastStopped() {
         let wasActive = isBroadcasting || isWaitingPickerStart
         isWaitingPickerStart = false
         isBroadcasting = false
+        broadcastController = nil
         loopbackServer?.stop()
         loopbackServer = nil
         if wasActive {
