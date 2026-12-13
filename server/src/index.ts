@@ -27,6 +27,7 @@ const envOrigins = (process.env.CLIENT_ORIGIN || '')
 
 const exactAllowedOrigins = new Set<string>([
   PUBLIC_APP_URL,
+  'https://randomvibz.fly.dev',
   'https://mingleo.netlify.app',
   'https://mingleo.netlify.com',
   ...envOrigins,
