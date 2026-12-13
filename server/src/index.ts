@@ -18,8 +18,8 @@ const app = express();
 app.set('trust proxy', 1);
 const server = http.createServer(app);
 
-// Strict CORS configuration for local dev, LAN mobile tests, and production Mingleo origins
-const PUBLIC_APP_URL = (process.env.CLIENT_APP_URL || 'https://mingleo.netlify.app').trim().replace(/\/+$/, '');
+// Strict CORS configuration for local dev, LAN mobile tests, and production RandomVibz origins
+const PUBLIC_APP_URL = (process.env.CLIENT_APP_URL || 'https://randomvibz.netlify.app').trim().replace(/\/+$/, '');
 const envOrigins = (process.env.CLIENT_ORIGIN || '')
   .split(',')
   .map(o => o.trim().replace(/\/+$/, ''))
@@ -27,7 +27,11 @@ const envOrigins = (process.env.CLIENT_ORIGIN || '')
 
 const exactAllowedOrigins = new Set<string>([
   PUBLIC_APP_URL,
+  'https://randomvibz.com',
+  'https://www.randomvibz.com',
   'https://randomvibz.fly.dev',
+  'https://randomvibz.netlify.app',
+  'https://randomvibz.netlify.com',
   'https://mingleo.netlify.app',
   'https://mingleo.netlify.com',
   ...envOrigins,
@@ -37,8 +41,9 @@ export function isAllowedOrigin(origin?: string): boolean {
   if (!origin) return true;
   const normalized = origin.trim().replace(/\/+$/, '');
   if (exactAllowedOrigins.has(normalized)) return true;
-  if (/^https:\/\/[a-z0-9-]+--mingleo\.netlify\.(app|com)$/i.test(normalized)) return true;
+  if (/^https:\/\/[a-z0-9-]+--(?:randomvibz|mingleo)\.netlify\.(app|com)$/i.test(normalized)) return true;
   if (/^https:\/\/[a-z0-9-]+\.fly\.dev$/i.test(normalized)) return true;
+  if (/^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)?\.run\.app$/i.test(normalized)) return true;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) return true;
   if (/^https?:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(normalized)) {
     return true;
@@ -264,7 +269,7 @@ const PORT = process.env.PORT || 5001;
 
 server.listen(Number(PORT), '0.0.0.0', () => {
   console.log(`=========================================`);
-  console.log(`🚀 VibeConnect Server running on port ${PORT}`);
+  console.log(`🚀 RandomVibz Server running on port ${PORT}`);
   console.log(`📡 WebRTC Signaling & Strict Language Matchmaker active`);
   console.log(`🛡️  Multilingual Moderation Engine initialized`);
   console.log(`=========================================`);

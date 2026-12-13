@@ -1,7 +1,7 @@
 {
-  "name": "vibeconnect-server",
+  "name": "randomvibz-server",
   "version": "1.0.0",
-  "description": "Signaling, strict language matchmaking & moderation server for VibeConnect",
+  "description": "Signaling, strict language matchmaking & moderation server for RandomVibz",
   "main": "dist/index.js",
   "scripts": {
     "dev": "nodemon --watch src --exec ts-node src/index.ts",

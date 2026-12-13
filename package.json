@@ -1,13 +1,13 @@
 {
-  "name": "vibeconnect-app",
+  "name": "randomvibz-app",
   "version": "1.0.0",
   "private": true,
-  "homepage": "https://mingleo.netlify.app",
+  "homepage": "https://randomvibz.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/DANUSH-20-09/mingleo.git"
+    "url": "https://github.com/DANUSH-20-09/RandomVibz.git"
   },
-  "description": "Mingleo - Omegle-style Random Video Chat with Strict Language Matching & Multilingual Moderation (https://mingleo.netlify.app)",
+  "description": "RandomVibz - Meet Random. Connect Naturally. Feel the Vibe. Random Video Chat with Strict Language Matching & Multilingual Moderation",
   "scripts": {
     "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
     "dev:server": "npm --prefix server run dev",

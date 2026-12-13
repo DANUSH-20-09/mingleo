@@ -155,11 +155,11 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     }
   });
 
-  test('GET / returns HTTP 200 redirect HTML pointing to https://mingleo.netlify.app', async () => {
+  test('GET / returns HTTP 200 redirect HTML pointing to https://randomvibz.netlify.app', async () => {
     const res = await fetch(`${BASE_URL}/`);
     assert.equal(res.status, 200);
     const html = await res.text();
-    assert.ok(html.includes('https://mingleo.netlify.app'));
+    assert.ok(html.includes('https://randomvibz.netlify.app'));
   });
 
   test('GET /api/health & /api/ice-servers respond under 100ms with 2 STUN servers', async () => {
@@ -436,9 +436,9 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(evilCors.headers.get('access-control-allow-origin'), null);
 
     const goodCors = await fetch(`${BASE_URL}/api/auth/config`, {
-      headers: { Origin: 'https://mingleo.netlify.app' },
+      headers: { Origin: 'https://randomvibz.netlify.app' },
     });
-    assert.equal(goodCors.headers.get('access-control-allow-origin'), 'https://mingleo.netlify.app');
+    assert.equal(goodCors.headers.get('access-control-allow-origin'), 'https://randomvibz.netlify.app');
     assert.equal(goodCors.headers.get('access-control-allow-credentials'), 'true');
 
     const flyCors = await fetch(`${BASE_URL}/api/auth/config`, {
@@ -446,6 +446,15 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     });
     assert.equal(flyCors.headers.get('access-control-allow-origin'), 'https://randomvibz.fly.dev');
     assert.equal(flyCors.headers.get('access-control-allow-credentials'), 'true');
+
+    for (const prodOrigin of [
+      'https://randomvibz.com',
+      'https://www.randomvibz.com',
+      'https://randomvibz-svc.us-central1.run.app',
+    ]) {
+      const r = await fetch(`${BASE_URL}/api/auth/config`, { headers: { Origin: prodOrigin } });
+      assert.equal(r.headers.get('access-control-allow-origin'), prodOrigin);
+    }
 
     // Burst 31 requests from IP A -> 429; IP B must stay unaffected (trust proxy works)
     let hit429 = false;

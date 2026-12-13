@@ -1,9 +1,9 @@
-# Mingleo 🚀
-### Omegle-Style Random Video Chat with Strict Language Matching & Multilingual AI Moderation
+# RandomVibz 🚀
+### Meet Random. Connect Naturally. Feel the Vibe.
 
-> **🌐 Live Website:** **[https://mingleo.netlify.app](https://mingleo.netlify.app)** — Direct access link for all users.
+> **🌐 Live Website:** **[https://randomvibz.com](https://randomvibz.com)** — Random Video Chat with Strict Language Matching & Multilingual AI Moderation.
 
-Mingleo (formerly VibeConnect) is a real-time random video chat application built with **React, TypeScript, Tailwind CSS, Framer Motion, Node.js, Socket.IO, and WebRTC**.
+RandomVibz is a real-time random video chat application built with **React, TypeScript, Tailwind CSS, Framer Motion, Node.js, Socket.IO, and WebRTC**.
 
 ---
 

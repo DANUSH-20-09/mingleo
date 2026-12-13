@@ -12,6 +12,7 @@ import {
 } from './mailer';
 
 export const UNVERIFIED_LOGIN_MESSAGE = 'Please verify your email before logging in.';
+const USERS_TABLE = 'randomvibz_users';
 const DEFAULT_OTP_TTL_MS = 5 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
 
@@ -208,12 +209,16 @@ function createEphemeralSupabaseAuthClient(): SupabaseClient | null {
 }
 
 function resolveClientOrigin(req: Request): string {
-  const defaultOrigin = cleanEnv(process.env.CLIENT_APP_URL) || 'https://mingleo.netlify.app';
+  const defaultOrigin = cleanEnv(process.env.CLIENT_APP_URL) || 'https://randomvibz.com';
   const requestOrigin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
   const allowedOrigins = new Set(
     [
       defaultOrigin.replace(/\/+$/, ''),
       cleanEnv(process.env.CLIENT_ORIGIN).replace(/\/+$/, ''),
+      'https://randomvibz.com',
+      'https://www.randomvibz.com',
+      'https://randomvibz.netlify.app',
+      'https://randomvibz.netlify.com',
       'https://mingleo.netlify.app',
       'https://mingleo.netlify.com',
       'http://localhost:5173',
@@ -268,7 +273,7 @@ async function findUserByEmail(email: string): Promise<AuthUser | undefined> {
   if (supabase) {
     try {
       const { data, error } = await supabase
-        .from('mingleo_users')
+        .from(USERS_TABLE)
         .select('*')
         .eq('email', email)
         .maybeSingle();
@@ -297,7 +302,7 @@ async function saveUserToStore(user: AuthUser): Promise<void> {
   const supabase = store.getSupabaseClient();
   if (supabase) {
     try {
-      const { error } = await supabase.from('mingleo_users').upsert(
+      const { error } = await supabase.from(USERS_TABLE).upsert(
         {
           id: record.id,
           name: record.name,
@@ -350,7 +355,7 @@ export function createAuthRouter(): Router {
 
     try {
       const { error, count } = await supabase
-        .from('mingleo_users')
+        .from(USERS_TABLE)
         .select('id', { count: 'exact', head: true });
       if (error) {
         return res.json({
@@ -387,7 +392,7 @@ export function createAuthRouter(): Router {
     if (supabase) {
       try {
         const { data, error } = await supabase
-          .from('mingleo_users')
+          .from(USERS_TABLE)
           .select('id, name, email, avatar, provider, email_verified, created_at, last_login_at')
           .order('created_at', { ascending: false })
           .limit(500);

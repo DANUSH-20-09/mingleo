@@ -1,7 +1,7 @@
--- Mingleo Persistent Database Schema for Supabase (Postgres)
+-- RandomVibz Persistent Database Schema for Supabase (Postgres)
 -- Run this once in your Supabase Dashboard -> SQL Editor
 
-create table if not exists public.mingleo_users (
+create table if not exists public.randomvibz_users (
   id text primary key,
   name text not null,
   email text unique not null,
@@ -18,7 +18,7 @@ create table if not exists public.mingleo_users (
   last_login_at bigint not null
 );
 
-alter table public.mingleo_users
+alter table public.randomvibz_users
   add column if not exists email_verified boolean not null default false,
   add column if not exists verification_token_hash text,
   add column if not exists verification_expires_at bigint,
@@ -26,10 +26,10 @@ alter table public.mingleo_users
   add column if not exists otp_attempts integer not null default 0,
   add column if not exists pending_password_hash text;
 
-create index if not exists idx_mingleo_users_created_at
-  on public.mingleo_users (created_at desc);
+create index if not exists idx_randomvibz_users_created_at
+  on public.randomvibz_users (created_at desc);
 
-alter table public.mingleo_users enable row level security;
+alter table public.randomvibz_users enable row level security;
 
 create table if not exists public.reports (
   id text primary key,
