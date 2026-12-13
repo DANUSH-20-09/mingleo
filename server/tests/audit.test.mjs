@@ -441,6 +441,12 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     assert.equal(goodCors.headers.get('access-control-allow-origin'), 'https://mingleo.netlify.app');
     assert.equal(goodCors.headers.get('access-control-allow-credentials'), 'true');
 
+    const flyCors = await fetch(`${BASE_URL}/api/auth/config`, {
+      headers: { Origin: 'https://randomvibz.fly.dev' },
+    });
+    assert.equal(flyCors.headers.get('access-control-allow-origin'), 'https://randomvibz.fly.dev');
+    assert.equal(flyCors.headers.get('access-control-allow-credentials'), 'true');
+
     // Burst 31 requests from IP A -> 429; IP B must stay unaffected (trust proxy works)
     let hit429 = false;
     for (let i = 0; i < 32; i++) {

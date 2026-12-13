@@ -1,5 +1,7 @@
 import express, { Request, Response } from 'express';
 import http from 'http';
+import fs from 'fs';
+import path from 'path';
 import { Server } from 'socket.io';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -35,6 +37,7 @@ export function isAllowedOrigin(origin?: string): boolean {
   const normalized = origin.trim().replace(/\/+$/, '');
   if (exactAllowedOrigins.has(normalized)) return true;
   if (/^https:\/\/[a-z0-9-]+--mingleo\.netlify\.(app|com)$/i.test(normalized)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.fly\.dev$/i.test(normalized)) return true;
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized)) return true;
   if (/^https?:\/\/(192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/i.test(normalized)) {
     return true;
@@ -110,12 +113,20 @@ const matchmaker = new Matchmaker(io);
 // Setup Socket signaling and real-time moderation
 setupSignaling(io, matchmaker);
 
-// Root route returns HTTP 200 (for Render health checks) and directs browser visitors to Mingleo
-app.get('/', (_req: Request, res: Response) => {
-  res.status(200).send(
-    `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${PUBLIC_APP_URL}"><title>Mingleo</title></head><body style="font-family:sans-serif;background:#070b14;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><p>Redirecting to <a href="${PUBLIC_APP_URL}" style="color:#22d3ee">${PUBLIC_APP_URL}</a>...</p></div><script>window.location.replace(${JSON.stringify(PUBLIC_APP_URL)});</script></body></html>`
-  );
-});
+const clientDistDir = path.resolve(__dirname, '../../client/dist');
+const clientIndexHtml = path.join(clientDistDir, 'index.html');
+const shouldServeClient = process.env.SERVE_CLIENT === 'true' && fs.existsSync(clientIndexHtml);
+
+if (shouldServeClient) {
+  app.use(express.static(clientDistDir));
+} else {
+  // Root route returns HTTP 200 (for Render health checks) and directs browser visitors to Mingleo
+  app.get('/', (_req: Request, res: Response) => {
+    res.status(200).send(
+      `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${PUBLIC_APP_URL}"><title>Mingleo</title></head><body style="font-family:sans-serif;background:#070b14;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><p>Redirecting to <a href="${PUBLIC_APP_URL}" style="color:#22d3ee">${PUBLIC_APP_URL}</a>...</p></div><script>window.location.replace(${JSON.stringify(PUBLIC_APP_URL)});</script></body></html>`
+    );
+  });
+}
 
 // Health check endpoint
 app.get('/api/health', (_req: Request, res: Response) => {
@@ -241,6 +252,12 @@ app.get('/api/reports', (req: Request, res: Response) => {
   }
   res.json({ reports: store.getReports() });
 });
+
+if (shouldServeClient) {
+  app.get(/^\/(?!api(?:\/|$)|socket\.io(?:\/|$)).*/, (_req: Request, res: Response) => {
+    res.sendFile(clientIndexHtml);
+  });
+}
 
 const PORT = process.env.PORT || 5001;
 
