@@ -315,6 +315,7 @@ export const AuthPage: React.FC = () => {
     resendLockRef.current = true;
     setIsResending(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     try {
       const res = await resendVerification(targetEmail, 'verify');
       setInfoMsg(res.message);
@@ -448,12 +449,18 @@ export const AuthPage: React.FC = () => {
             {unverifiedEmail && (
               <button
                 type="button"
-                disabled={isResending}
+                disabled={isResending || resendCooldownSec > 0}
                 onClick={handleResendVerification}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 font-semibold text-[11px] transition-colors disabled:opacity-60"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
-                <span>{isResending ? 'Sending...' : 'Resend Verification Email'}</span>
+                <span>
+                  {isResending
+                    ? 'Sending...'
+                    : resendCooldownSec > 0
+                    ? `Resend (${resendCooldownSec}s)`
+                    : 'Resend Verification Email'}
+                </span>
               </button>
             )}
           </div>
@@ -481,7 +488,8 @@ export const AuthPage: React.FC = () => {
               </button>
             </div>
             <p className="text-[11px] text-slate-400">
-              Enter the 6-digit code sent to <span className="text-cyan-300 font-semibold">{pendingOtp.email}</span>
+              Enter the 6-digit code sent to <span className="text-cyan-300 font-semibold">{pendingOtp.email}</span>{' '}
+              <span className="text-slate-500">(expires in 5 minutes)</span>
             </p>
             <input
               type="text"
@@ -569,7 +577,7 @@ export const AuthPage: React.FC = () => {
             </button>
           )}
 
-          {mode === 'signup' && (
+          {mode === 'signup' && !pendingOtp && (
             <div className="flex items-center gap-3 text-[11px] text-slate-500">
               <span className="flex-1 h-px bg-slate-800" />
               <span>or with email</span>
@@ -579,7 +587,7 @@ export const AuthPage: React.FC = () => {
         </div>
 
         {/* Email & Password Form (Sign Up only) */}
-        {mode === 'signup' && (
+        {mode === 'signup' && !pendingOtp && (
           <form onSubmit={handleSubmit} className="space-y-3.5">
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">

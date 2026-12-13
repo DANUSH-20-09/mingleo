@@ -11,7 +11,8 @@ export interface VerificationEmailPayload {
 
 export interface EmailSendResult {
   sent: boolean;
-  channel?: 'test_capture' | 'resend' | 'smtp';
+  channel?: 'test_capture' | 'resend' | 'brevo' | 'sendgrid' | 'smtp';
+  providerMessageId?: string;
   notConfigured?: boolean;
   networkBlocked?: boolean;
   timedOut?: boolean;
@@ -82,7 +83,7 @@ function buildOtpEmailContent(payload: VerificationEmailPayload) {
     '',
     `OTP Code: ${payload.otp}`,
     '',
-    'This code expires in 10 minutes. Never share this code with anyone.',
+    'This code expires in 5 minutes. Never share this code with anyone.',
   ].join('\n');
 
   const html = `<!doctype html>
@@ -103,7 +104,7 @@ function buildOtpEmailContent(payload: VerificationEmailPayload) {
         </div>
       </div>
       <p style="font-size:12px;line-height:1.5;color:#94a3b8;margin:0;">
-        This OTP expires in 10 minutes. If you didn&rsquo;t request this code, you can safely ignore this email.
+        This OTP expires in 5 minutes. If you didn&rsquo;t request this code, you can safely ignore this email.
       </p>
     </div>
   </body>
@@ -116,9 +117,11 @@ function cleanEnv(val?: string): string {
   return (val || '').trim().replace(/^['"]|['"]$/g, '');
 }
 
-export function getEmailTransportMode(): 'test_capture' | 'resend' | 'smtp' | 'supabase_fallback' {
+export function getEmailTransportMode(): 'test_capture' | 'resend' | 'brevo' | 'sendgrid' | 'smtp' | 'none' {
   if (process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') return 'test_capture';
   if (cleanEnv(process.env.RESEND_API_KEY)) return 'resend';
+  if (cleanEnv(process.env.BREVO_API_KEY)) return 'brevo';
+  if (cleanEnv(process.env.SENDGRID_API_KEY)) return 'sendgrid';
   if (cleanEnv(process.env.SMTP_URL)) return 'smtp';
   const smtpHost = cleanEnv(process.env.SMTP_HOST);
   const smtpUser = cleanEnv(process.env.SMTP_USER);
@@ -126,11 +129,11 @@ export function getEmailTransportMode(): 'test_capture' | 'resend' | 'smtp' | 's
   if (smtpHost || (smtpUser && smtpPass && smtpUser.toLowerCase().endsWith('@gmail.com'))) {
     return 'smtp';
   }
-  return 'supabase_fallback';
+  return 'none';
 }
 
 export function isDirectMailerConfigured(): boolean {
-  return getEmailTransportMode() !== 'supabase_fallback';
+  return getEmailTransportMode() !== 'none';
 }
 
 function resolveSmtpAttemptTimeoutMs(): number {
@@ -188,7 +191,7 @@ async function sendViaSmtpWithTimeout(
   transportInput: string | { host: string; port: number; secure: boolean; auth?: { user: string; pass: string } },
   mailOptions: { from: string; to: string; subject: string; text: string; html: string },
   timeoutMs: number
-): Promise<void> {
+): Promise<any> {
   const timeoutOpts = {
     connectionTimeout: Math.min(4500, timeoutMs),
     greetingTimeout: Math.min(4500, timeoutMs),
@@ -223,7 +226,7 @@ async function sendViaSmtpWithTimeout(
   });
 
   try {
-    await Promise.race([sendPromise, watchdogPromise]);
+    return await Promise.race([sendPromise, watchdogPromise]);
   } finally {
     if (timer) clearTimeout(timer);
     try {
@@ -252,8 +255,12 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
   const resendApiKey = cleanEnv(process.env.RESEND_API_KEY);
   if (resendApiKey) {
     const from = cleanEnv(process.env.EMAIL_FROM || process.env.RESEND_FROM) || 'Mingleo <onboarding@resend.dev>';
+    const resendUrl =
+      process.env.NODE_ENV === 'test' && cleanEnv(process.env.MINGLEO_RESEND_API_URL)
+        ? cleanEnv(process.env.MINGLEO_RESEND_API_URL)
+        : 'https://api.resend.com/emails';
     try {
-      const res = await fetch('https://api.resend.com/emails', {
+      const res = await fetch(resendUrl, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${resendApiKey}`,
@@ -268,12 +275,15 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
         }),
         signal: AbortSignal.timeout(10_000),
       });
+      const body: any = await res.json().catch(() => null);
       if (!res.ok) {
-        const errBody: any = await res.json().catch(() => null);
-        const msg = errBody?.message || errBody?.error || `Resend failed (HTTP ${res.status})`;
+        const msg = body?.message || body?.error || `Resend failed (HTTP ${res.status})`;
         return { sent: false, error: msg };
       }
-      return { sent: true, channel: 'resend' };
+      if (!body?.id) {
+        return { sent: false, error: 'Resend did not return an accepted message ID.' };
+      }
+      return { sent: true, channel: 'resend', providerMessageId: String(body.id) };
     } catch (err: any) {
       const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
       return {
@@ -283,6 +293,111 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
         error: timedOut
           ? 'Resend email request timed out. Please try again.'
           : err?.message || 'Could not reach Resend email service.',
+      };
+    }
+  }
+
+  const brevoApiKey = cleanEnv(process.env.BREVO_API_KEY);
+  if (brevoApiKey) {
+    const senderEmail = cleanEnv(process.env.BREVO_SENDER_EMAIL || process.env.EMAIL_FROM || process.env.SMTP_USER);
+    const emailMatch = /<([^>]+)>/.exec(senderEmail);
+    const resolvedSenderEmail = (emailMatch ? emailMatch[1] : senderEmail).trim();
+    if (!resolvedSenderEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resolvedSenderEmail)) {
+      return {
+        sent: false,
+        notConfigured: true,
+        error: 'BREVO_API_KEY requires EMAIL_FROM or BREVO_SENDER_EMAIL set to a verified sender address.',
+      };
+    }
+    const brevoUrl =
+      process.env.NODE_ENV === 'test' && cleanEnv(process.env.MINGLEO_BREVO_API_URL)
+        ? cleanEnv(process.env.MINGLEO_BREVO_API_URL)
+        : 'https://api.brevo.com/v3/smtp/email';
+    try {
+      const res = await fetch(brevoUrl, {
+        method: 'POST',
+        headers: {
+          'api-key': brevoApiKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: 'Mingleo', email: resolvedSenderEmail },
+          to: [{ email: normalizedTo, name: payload.name || normalizedTo }],
+          subject,
+          htmlContent: html,
+          textContent: text,
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      const body: any = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = body?.message || body?.error || `Brevo failed (HTTP ${res.status})`;
+        return { sent: false, error: msg };
+      }
+      if (!body?.messageId) {
+        return { sent: false, error: 'Brevo did not return an accepted messageId.' };
+      }
+      return { sent: true, channel: 'brevo', providerMessageId: String(body.messageId) };
+    } catch (err: any) {
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return {
+        sent: false,
+        timedOut,
+        networkBlocked: timedOut,
+        error: timedOut
+          ? 'Brevo email request timed out. Please try again.'
+          : err?.message || 'Could not reach Brevo email service.',
+      };
+    }
+  }
+
+  const sendgridApiKey = cleanEnv(process.env.SENDGRID_API_KEY);
+  if (sendgridApiKey) {
+    const senderRaw = cleanEnv(process.env.EMAIL_FROM || process.env.SENDGRID_FROM || process.env.SMTP_USER);
+    const sgMatch = /<([^>]+)>/.exec(senderRaw);
+    const senderEmail = (sgMatch ? sgMatch[1] : senderRaw).trim();
+    if (!senderEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(senderEmail)) {
+      return {
+        sent: false,
+        notConfigured: true,
+        error: 'SENDGRID_API_KEY requires EMAIL_FROM set to a verified sender address.',
+      };
+    }
+    try {
+      const res = await fetch('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${sendgridApiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: normalizedTo }] }],
+          from: { email: senderEmail, name: 'Mingleo' },
+          subject,
+          content: [
+            { type: 'text/plain', value: text },
+            { type: 'text/html', value: html },
+          ],
+        }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!res.ok) {
+        const body: any = await res.json().catch(() => null);
+        const msg = body?.errors?.[0]?.message || `SendGrid failed (HTTP ${res.status})`;
+        return { sent: false, error: msg };
+      }
+      const msgId = res.headers.get('x-message-id') || undefined;
+      return { sent: true, channel: 'sendgrid', providerMessageId: msgId };
+    } catch (err: any) {
+      const timedOut = err?.name === 'TimeoutError' || err?.name === 'AbortError';
+      return {
+        sent: false,
+        timedOut,
+        networkBlocked: timedOut,
+        error: timedOut
+          ? 'SendGrid email request timed out. Please try again.'
+          : err?.message || 'Could not reach SendGrid email service.',
       };
     }
   }
@@ -339,8 +454,19 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
     let lastFailure: { networkBlocked: boolean; timedOut: boolean; authFailed: boolean; code: string; message: string } | null = null;
     for (const attempt of attempts) {
       try {
-        await sendViaSmtpWithTimeout(attempt.transport, mailOptions, timeoutMs);
-        return { sent: true, channel: 'smtp' };
+        const info = await sendViaSmtpWithTimeout(attempt.transport, mailOptions, timeoutMs);
+        const accepted = Array.isArray(info?.accepted) ? info.accepted.length : 0;
+        if (accepted === 0) {
+          return {
+            sent: false,
+            error: 'SMTP mail server did not accept the recipient email address.',
+          };
+        }
+        return {
+          sent: true,
+          channel: 'smtp',
+          providerMessageId: info?.messageId ? String(info.messageId) : undefined,
+        };
       } catch (err: any) {
         const analysis = isSmtpNetworkFailure(err);
         lastFailure = {
@@ -370,7 +496,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
         networkBlocked: true,
         timedOut: lastFailure.timedOut,
         error:
-          'Unable to reach the SMTP mail server from this host (ports 465/587 blocked or timed out). Configure RESEND_API_KEY (HTTPS API) in Render or try again.',
+          'Unable to deliver OTP via SMTP from this server (outbound ports 465/587 are blocked or timed out). Configure an HTTPS email API (BREVO_API_KEY + EMAIL_FROM, or RESEND_API_KEY) in Render Environment Variables.',
       };
     }
 
@@ -383,6 +509,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
   return {
     sent: false,
     notConfigured: true,
-    error: 'No direct email transport configured.',
+    error:
+      'No email delivery provider is configured on this server. Add BREVO_API_KEY + EMAIL_FROM, RESEND_API_KEY, or reachable SMTP credentials in Render Environment Variables.',
   };
 }

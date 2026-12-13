@@ -295,12 +295,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           email: data?.email || trimmedEmail,
         });
       }
+      if (!data?.requiresVerification || data?.verificationMethod !== 'otp') {
+        throw new Error(data?.error || 'Server did not confirm OTP dispatch. Please try again.');
+      }
       return {
         requiresVerification: true,
         email: data?.email || trimmedEmail,
         message:
           data?.message ||
-          'Verification email sent! Please check your inbox and verify your email before logging in.',
+          'Verification OTP sent! Enter the 6-digit code sent to your email before logging in.',
       };
     },
     []
@@ -428,6 +431,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const data = await parseJsonSafe(res);
     if (!res.ok) {
       throw new Error(data?.error || `Could not resend verification email (HTTP ${res.status}).`);
+    }
+    if (!data?.sent && !data?.alreadyVerified) {
+      throw new Error(data?.error || 'Email provider did not confirm OTP delivery.');
     }
     return {
       sent: Boolean(data?.sent),

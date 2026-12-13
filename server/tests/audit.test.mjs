@@ -20,7 +20,7 @@ const TEST_PORT = 5099;
 const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
 const ADMIN_KEY = 'audit_test_admin_key_123';
 
-async function waitForServer(url, timeoutMs = 8000) {
+async function waitForServer(url, timeoutMs = 20000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -231,6 +231,7 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     const signupJson = await signupRes.json();
     assert.equal(signupJson.requiresVerification, true);
     assert.equal(signupJson.verificationMethod, 'otp');
+    assert.equal(signupJson.expiresInSeconds, 300);
     assert.equal(signupJson.token, undefined);
 
     const dupRes = await fetch(`${BASE_URL}/api/auth/signup`, {
@@ -282,6 +283,16 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
     const capture2 = await fetch(`${BASE_URL}/api/auth/_test-last-verification?email=${encodeURIComponent('tester@mingleo.dev')}`);
     const secondMail = await capture2.json();
     assert.match(secondMail.otp, /^\d{6}$/);
+
+    // Previous OTP MUST be invalidated once a fresh OTP is issued
+    if (firstMail.otp !== secondMail.otp) {
+      const oldOtpRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'tester@mingleo.dev', otp: firstMail.otp, purpose: 'verify' }),
+      });
+      assert.equal(oldOtpRes.status, 400, 'Previous OTP must be invalidated after Resend OTP');
+    }
 
     // Verify with latest 6-digit OTP succeeds and returns verified session token
     const verifyRes = await fetch(`${BASE_URL}/api/auth/verify-otp`, {
@@ -564,6 +575,224 @@ describe('2. HTTP API, Auth, Security & Performance Integration Tests', () => {
       smtpProc.kill('SIGTERM');
       for (const s of blackholeSockets) s.destroy();
       await new Promise(resolve => blackholeSmtp.close(resolve));
+    }
+  });
+
+  test('Real SMTP mailbox delivery, 5m OTP extraction, recipient rejection, cooldown & Brevo HTTPS verification', async () => {
+    // 1. Minimal RFC-5321 SMTP server capturing real Nodemailer MIME transmissions
+    const deliveredMessages = [];
+    const smtpSockets = new Set();
+    const realSmtp = net.createServer(socket => {
+      smtpSockets.add(socket);
+      socket.on('close', () => smtpSockets.delete(socket));
+      let state = 'CMD';
+      let currentRcpt = '';
+      let dataBuf = '';
+      let buffer = '';
+      socket.write('220 localhost ESMTP MingleoTest\r\n');
+
+      socket.on('data', chunk => {
+        buffer += chunk.toString('utf8');
+        while (true) {
+          const idx = buffer.indexOf('\r\n');
+          if (idx === -1) break;
+          const line = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 2);
+
+          if (state === 'DATA') {
+            if (line === '.') {
+              state = 'CMD';
+              deliveredMessages.push({ to: currentRcpt, raw: dataBuf });
+              dataBuf = '';
+              socket.write('250 2.0.0 OK queued\r\n');
+            } else {
+              dataBuf += line + '\n';
+            }
+            continue;
+          }
+
+          const upper = line.toUpperCase();
+          if (upper.startsWith('EHLO') || upper.startsWith('HELO')) {
+            socket.write('250-localhost\r\n250 AUTH PLAIN LOGIN\r\n');
+          } else if (upper.startsWith('AUTH PLAIN')) {
+            socket.write('235 2.7.0 Authentication successful\r\n');
+          } else if (upper.startsWith('MAIL FROM')) {
+            socket.write('250 2.1.0 Originator ok\r\n');
+          } else if (upper.startsWith('RCPT TO')) {
+            currentRcpt = line;
+            if (line.toLowerCase().includes('rejected@mingleo.dev')) {
+              socket.write('550 5.1.1 Mailbox unavailable\r\n');
+            } else {
+              socket.write('250 2.1.5 Recipient ok\r\n');
+            }
+          } else if (upper === 'DATA') {
+            state = 'DATA';
+            dataBuf = '';
+            socket.write('354 End data with <CR><LF>.<CR><LF>\r\n');
+          } else if (upper === 'QUIT') {
+            socket.write('221 2.0.0 Bye\r\n');
+            socket.end();
+          } else {
+            socket.write('250 OK\r\n');
+          }
+        }
+      });
+    });
+    await new Promise(resolve => realSmtp.listen(0, '127.0.0.1', resolve));
+    const smtpPort = realSmtp.address().port;
+
+    const realPort = 5113;
+    const realUrl = `http://127.0.0.1:${realPort}`;
+    const realProc = spawn('node', ['dist/index.js'], {
+      cwd: serverDir,
+      env: {
+        ...process.env,
+        PORT: String(realPort),
+        NODE_ENV: 'test',
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_KEY: '',
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(smtpPort),
+        SMTP_SECURE: 'false',
+        SMTP_USER: 'noreply@mingleo.dev',
+        SMTP_PASS: 'real_smtp_pass',
+        ADMIN_KEY,
+        MINGLEO_TEST_EMAIL_CAPTURE: '0',
+      },
+      stdio: 'ignore',
+    });
+
+    try {
+      await waitForServer(realUrl);
+
+      // Rejected mailbox MUST fail loudly (no false OTP sent message)
+      const rejectedRes = await fetch(`${realUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Reject User', email: 'rejected@mingleo.dev', password: 'Password123!' }),
+      });
+      assert.equal(rejectedRes.status, 503);
+
+      // Valid signup sends real MIME OTP email over SMTP
+      const signupRes = await fetch(`${realUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Inbox User', email: 'inbox@mingleo.dev', password: 'Password123!' }),
+      });
+      assert.equal(signupRes.status, 201);
+      const signupJson = await signupRes.json();
+      assert.equal(signupJson.emailDelivery, 'smtp');
+      assert.equal(signupJson.expiresInSeconds, 300);
+
+      // Verify mailbox actually received the 6-digit OTP email with 5-minute expiration copy
+      assert.equal(deliveredMessages.length, 1);
+      const receivedRaw = deliveredMessages[0].raw;
+      assert.match(receivedRaw, /expires in 5 minutes/i);
+      const otpMatch = /OTP Code:\s*(\d{6})/.exec(receivedRaw);
+      assert.ok(otpMatch, 'Delivered SMTP email must contain a 6-digit OTP code');
+      const extractedOtp = otpMatch[1];
+
+      // Cooldown prevents immediate resend spam (30s)
+      const cooldownRes = await fetch(`${realUrl}/api/auth/resend-verification`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'inbox@mingleo.dev' }),
+      });
+      assert.equal(cooldownRes.status, 429);
+
+      // Verify using the exact 6-digit OTP extracted from the delivered SMTP email
+      const verifyRes = await fetch(`${realUrl}/api/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'inbox@mingleo.dev', otp: extractedOtp, purpose: 'verify' }),
+      });
+      assert.equal(verifyRes.status, 200);
+      const verifyJson = await verifyRes.json();
+      assert.equal(verifyJson.verified, true);
+      assert.ok(verifyJson.token);
+      assert.equal(verifyJson.user.emailVerified, true);
+    } finally {
+      realProc.kill('SIGTERM');
+      for (const s of smtpSockets) s.destroy();
+      await new Promise(resolve => realSmtp.close(resolve));
+    }
+
+    // 2. Brevo HTTPS API verification (accepts with messageId vs fails loudly without false success)
+    let brevoFailMode = false;
+    const brevoPayloads = [];
+    const brevoMock = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', d => { raw += d; });
+      req.on('end', () => {
+        if (brevoFailMode) {
+          res.writeHead(401, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Invalid Brevo API key' }));
+          return;
+        }
+        brevoPayloads.push(JSON.parse(raw));
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ messageId: '<brevo-msg-001@mingleo.dev>' }));
+      });
+    });
+    await new Promise(resolve => brevoMock.listen(0, '127.0.0.1', resolve));
+    const brevoUrl = `http://127.0.0.1:${brevoMock.address().port}/v3/smtp/email`;
+
+    const brevoPort = 5114;
+    const brevoServerUrl = `http://127.0.0.1:${brevoPort}`;
+    const brevoProc = spawn('node', ['dist/index.js'], {
+      cwd: serverDir,
+      env: {
+        ...process.env,
+        PORT: String(brevoPort),
+        NODE_ENV: 'test',
+        SUPABASE_URL: '',
+        SUPABASE_SERVICE_KEY: '',
+        BREVO_API_KEY: 'xkeysib-test-key',
+        EMAIL_FROM: 'Mingleo <noreply@mingleo.dev>',
+        MINGLEO_BREVO_API_URL: brevoUrl,
+        MINGLEO_TEST_EMAIL_CAPTURE: '0',
+      },
+      stdio: 'ignore',
+    });
+
+    try {
+      await waitForServer(brevoServerUrl);
+
+      const status = await fetch(`${brevoServerUrl}/api/auth/status`).then(r => r.json());
+      assert.equal(status.emailTransport, 'brevo');
+
+      brevoFailMode = true;
+      const failRes = await fetch(`${brevoServerUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Brevo Fail', email: 'failbrevo@mingleo.dev', password: 'Password123!' }),
+      });
+      assert.equal(failRes.status, 503);
+      const failJson = await failRes.json();
+      assert.match(failJson.error, /Invalid Brevo API key/i);
+
+      brevoFailMode = false;
+      const okRes = await fetch(`${brevoServerUrl}/api/auth/signup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: 'Brevo Ok', email: 'okbrevo@mingleo.dev', password: 'Password123!' }),
+      });
+      assert.equal(okRes.status, 201);
+      const okJson = await okRes.json();
+      assert.equal(okJson.emailDelivery, 'brevo');
+      assert.equal(brevoPayloads.length, 1);
+      const brevoOtp = /OTP Code:\s*(\d{6})/.exec(brevoPayloads[0].textContent)?.[1];
+      assert.ok(brevoOtp, 'Brevo payload must contain real 6-digit OTP');
+
+      const verifyBrevo = await fetch(`${brevoServerUrl}/api/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: 'okbrevo@mingleo.dev', otp: brevoOtp, purpose: 'verify' }),
+      });
+      assert.equal(verifyBrevo.status, 200);
+    } finally {
+      brevoProc.kill('SIGTERM');
+      await new Promise(resolve => brevoMock.close(resolve));
     }
   });
 

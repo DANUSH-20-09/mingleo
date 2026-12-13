@@ -12,11 +12,11 @@ import {
 } from './mailer';
 
 export const UNVERIFIED_LOGIN_MESSAGE = 'Please verify your email before logging in.';
-const DEFAULT_OTP_TTL_MS = 10 * 60 * 1000;
+const DEFAULT_OTP_TTL_MS = 5 * 60 * 1000;
 const MAX_OTP_ATTEMPTS = 5;
 
 function getOtpTtlMs(): number {
-  if (process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') {
+  if (process.env.NODE_ENV === 'test' || process.env.MINGLEO_TEST_EMAIL_CAPTURE === '1') {
     const testTtl = Number(process.env.MINGLEO_TEST_OTP_TTL_MS);
     if (Number.isFinite(testTtl) && testTtl > 0) {
       return testTtl;
@@ -413,33 +413,9 @@ export function createAuthRouter(): Router {
     });
   });
 
-  function mapSupabaseEmailError(err: { message?: string; status?: number }): { message: string; statusCode: number } {
-    const raw = String(err?.message || 'Could not send OTP email.');
-    const lower = raw.toLowerCase();
-    if (lower.includes('rate limit') || err?.status === 429) {
-      return {
-        message:
-          'Email rate limit exceeded on default Supabase mailer (max 2 emails/hour). Configure Gmail SMTP (SMTP_USER + SMTP_PASS) or RESEND_API_KEY in Render to send unlimited OTP codes, or sign in with Google.',
-        statusCode: 429,
-      };
-    }
-    if (lower.includes('not authorized') || lower.includes('error sending')) {
-      return {
-        message:
-          'Email OTP delivery is restricted by the default email provider right now. Configure Gmail SMTP (SMTP_USER + SMTP_PASS) or RESEND_API_KEY in Render, or sign in with Google.',
-        statusCode: 503,
-      };
-    }
-    return {
-      message: raw,
-      statusCode: err?.status === 429 ? 429 : 503,
-    };
-  }
-
   async function dispatchOtpForUser(
     user: AuthUser,
-    purpose: OtpEmailPurpose,
-    signupPassword?: string
+    purpose: OtpEmailPurpose
   ): Promise<{ sent: boolean; channel: string; error?: string; statusCode?: number }> {
     const emailKey = user.email.trim().toLowerCase();
     if (inFlightOtpDispatches.has(emailKey)) {
@@ -453,128 +429,47 @@ export function createAuthRouter(): Router {
 
     inFlightOtpDispatches.add(emailKey);
     try {
-      const now = Date.now();
-      const otpTtlMs = getOtpTtlMs();
-      let smtpNetworkFailureError: string | null = null;
-
-      if (isDirectMailerConfigured()) {
-        const otp = generateOtpCode();
-        user.verificationTokenHash = hashOtp(emailKey, otp);
-        user.verificationExpiresAt = now + otpTtlMs;
-        user.verificationSentAt = now;
-        user.otpAttempts = 0;
-
-        const sendResult = await sendVerificationEmail({
-          to: emailKey,
-          name: user.name,
-          otp,
-          purpose,
-        });
-        if (sendResult.sent) {
-          return { sent: true, channel: sendResult.channel || 'mailer' };
-        }
-
-        // Never leave an unsent OTP hash active if delivery failed
-        user.verificationTokenHash = undefined;
-        user.verificationExpiresAt = undefined;
-
-        if (!sendResult.networkBlocked) {
-          return {
-            sent: false,
-            channel: 'mailer',
-            error: sendResult.error || 'Could not send OTP email.',
-            statusCode: 503,
-          };
-        }
-        smtpNetworkFailureError =
-          sendResult.error || 'Unable to reach SMTP mail server from this host.';
-      }
-
-      const supabaseAuth = createEphemeralSupabaseAuthClient();
-      if (!supabaseAuth) {
+      if (!isDirectMailerConfigured()) {
         return {
           sent: false,
-          channel: smtpNetworkFailureError ? 'mailer' : 'none',
+          channel: 'none',
           error:
-            smtpNetworkFailureError ||
-            'OTP email service is not configured on this server. Add RESEND_API_KEY or Gmail SMTP credentials in Render environment variables.',
+            'No email delivery provider is configured on this server. Add BREVO_API_KEY + EMAIL_FROM, RESEND_API_KEY, or reachable SMTP credentials in Render Environment Variables.',
           statusCode: 503,
         };
       }
 
-      const formatFallbackFailure = (err: { message?: string; status?: number }) => {
-        const mapped = mapSupabaseEmailError(err);
-        if (smtpNetworkFailureError && mapped.statusCode === 429) {
-          return {
-            sent: false as const,
-            channel: 'supabase',
-            error:
-              'SMTP ports (465/587) are blocked or timed out on this host, and the Supabase fallback mailer hit its rate limit (max 2 emails/hour). Configure RESEND_API_KEY (HTTPS API) in Render or Continue with Google.',
-            statusCode: 429,
-          };
-        }
-        return {
-          sent: false as const,
-          channel: 'supabase',
-          error: mapped.message,
-          statusCode: mapped.statusCode,
-        };
-      };
-
-      if (purpose === 'login' || purpose === 'reset') {
-        const { error } = await supabaseAuth.auth.signInWithOtp({
-          email: emailKey,
-          options: { shouldCreateUser: false },
-        });
-        if (error) {
-          return formatFallbackFailure(error);
-        }
-        user.verificationTokenHash = undefined;
-        user.verificationExpiresAt = now + otpTtlMs;
-        user.verificationSentAt = now;
-        user.otpAttempts = 0;
-        return { sent: true, channel: 'supabase' };
-      }
-
-      if (signupPassword) {
-        const { data, error } = await supabaseAuth.auth.signUp({
-          email: emailKey,
-          password: signupPassword,
-          options: {
-            data: { name: user.name },
-          },
-        });
-        if (error) {
-          return formatFallbackFailure(error);
-        }
-        if (Array.isArray(data?.user?.identities) && data.user.identities.length === 0) {
-          const { error: resendErr } = await supabaseAuth.auth.resend({
-            type: 'signup',
-            email: emailKey,
-          });
-          if (resendErr) {
-            return formatFallbackFailure(resendErr);
-          }
-        }
-        user.verificationTokenHash = undefined;
-        user.verificationExpiresAt = now + otpTtlMs;
-        user.verificationSentAt = now;
-        user.otpAttempts = 0;
-        return { sent: true, channel: 'supabase' };
-      }
-
-      const { error: resendError } = await supabaseAuth.auth.resend({
-        type: 'signup',
-        email: emailKey,
-      });
-      if (resendError) {
-        return formatFallbackFailure(resendError);
-      }
-      user.verificationTokenHash = undefined;
+      const now = Date.now();
+      const otpTtlMs = getOtpTtlMs();
+      const otp = generateOtpCode();
+      user.verificationTokenHash = hashOtp(emailKey, otp);
       user.verificationExpiresAt = now + otpTtlMs;
       user.verificationSentAt = now;
       user.otpAttempts = 0;
-      return { sent: true, channel: 'supabase' };
+
+      const sendResult = await sendVerificationEmail({
+        to: emailKey,
+        name: user.name,
+        otp,
+        purpose,
+      });
+
+      if (!sendResult.sent) {
+        // Never persist an unsent OTP hash or report false success if delivery failed
+        user.verificationTokenHash = undefined;
+        user.verificationExpiresAt = undefined;
+        return {
+          sent: false,
+          channel: sendResult.notConfigured ? 'none' : 'mailer',
+          error: sendResult.error || 'Could not deliver OTP email.',
+          statusCode: 503,
+        };
+      }
+
+      console.info(
+        `[Auth] OTP email accepted (${purpose}, channel=${sendResult.channel || 'mailer'}, msgId=${sendResult.providerMessageId || 'ok'})`
+      );
+      return { sent: true, channel: sendResult.channel || 'mailer' };
     } finally {
       inFlightOtpDispatches.delete(emailKey);
     }
@@ -662,7 +557,7 @@ export function createAuthRouter(): Router {
         lastLoginAt: now,
       };
 
-      const delivery = await dispatchOtpForUser(user, 'verify', password);
+      const delivery = await dispatchOtpForUser(user, 'verify');
       if (!delivery.sent) {
         return res.status(delivery.statusCode || 503).json({
           error: delivery.error || 'Could not send verification OTP. Please try again later.',
@@ -674,6 +569,7 @@ export function createAuthRouter(): Router {
       return res.status(201).json({
         requiresVerification: true,
         verificationMethod: 'otp',
+        emailDelivery: delivery.channel,
         email: user.email,
         expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
         message: 'Verification OTP sent! Enter the 6-digit code sent to your email before logging in.',
@@ -1198,6 +1094,7 @@ export function createAuthRouter(): Router {
       return res.json({
         sent: true,
         verificationMethod: 'otp',
+        emailDelivery: delivery.channel,
         email: user.email,
         expiresInSeconds: Math.floor(getOtpTtlMs() / 1000),
         message: 'Verification OTP resent! Check your email for the 6-digit code.',
