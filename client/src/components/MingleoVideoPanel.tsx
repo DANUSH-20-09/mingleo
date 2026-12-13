@@ -10,8 +10,7 @@ import {
   Minimize2,
   Sparkles,
   Loader2,
-  User,
-  Monitor
+  User
 } from 'lucide-react';
 import { VideoPlayer } from './VideoPlayer';
 
@@ -24,10 +23,6 @@ interface MingleoVideoPanelProps {
   isVideoDisabled: boolean;
   isRemoteAudioMuted?: boolean;
   isRemoteVideoDisabled?: boolean;
-  isScreenSharing?: boolean;
-  isRemoteScreenSharing?: boolean;
-  isScreenShareSupported?: boolean;
-  onToggleScreenShare?: () => void;
   strangerName?: string;
   selectedLanguageName?: string;
   onToggleCam: () => void;
@@ -46,10 +41,6 @@ export const MingleoVideoPanel: React.FC<MingleoVideoPanelProps> = ({
   isVideoDisabled,
   isRemoteAudioMuted = false,
   isRemoteVideoDisabled = false,
-  isScreenSharing = false,
-  isRemoteScreenSharing = false,
-  isScreenShareSupported = true,
-  onToggleScreenShare,
   strangerName = 'Stranger',
   selectedLanguageName = 'English',
   onToggleCam,
@@ -128,9 +119,6 @@ export const MingleoVideoPanel: React.FC<MingleoVideoPanelProps> = ({
           <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md text-white text-[11px] font-bold border border-white/10 shadow-sm">
             <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
             <span>Stranger</span>
-            {isRemoteScreenSharing && (
-              <span className="text-[10px] text-cyan-400 font-normal ml-1">• Screen</span>
-            )}
           </span>
         </div>
 
@@ -227,29 +215,6 @@ export const MingleoVideoPanel: React.FC<MingleoVideoPanelProps> = ({
           </button>
           <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">Mic</span>
         </div>
-
-        {/* Screen Share Button */}
-        {onToggleScreenShare && (
-          <div className="flex flex-col items-center gap-1">
-            <button
-              type="button"
-              disabled={!isScreenShareSupported && !isScreenSharing}
-              onClick={onToggleScreenShare}
-              aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share screen'}
-              className={`w-11 h-11 rounded-full flex items-center justify-center transition-all disabled:opacity-40 ${
-                isScreenSharing
-                  ? 'bg-blue-600 text-white shadow-md shadow-blue-500/30'
-                  : 'bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 shadow-sm'
-              }`}
-              title={isScreenSharing ? 'Stop Screen Sharing' : 'Share Screen'}
-            >
-              <Monitor className="w-5 h-5" />
-            </button>
-            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-              {isScreenSharing ? 'Stop' : 'Share'}
-            </span>
-          </div>
-        )}
 
         {/* End Button (Red Circular Button) */}
         <div className="flex flex-col items-center gap-1">

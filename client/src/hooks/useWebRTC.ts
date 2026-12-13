@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, useCallback } from 'react';
 import { Socket } from 'socket.io-client';
 import { getIceConfiguration, VIDEO_QUALITY_PRESETS } from '../config/constants';
 import { WebRTCConnectionStatus, WebRTCDiagnostics } from '../types';
-import { getScreenShareCapability, startNativeScreenShareSession } from '../utils/nativeBridge';
 
 interface UseWebRTCProps {
   socket: Socket | null;
@@ -16,22 +15,19 @@ interface UseWebRTCProps {
   } | null;
   videoQuality?: '720p' | '480p' | '360p';
   enableDiagnostics?: boolean;
-  onScreenShareError?: (message: string) => void;
 }
 
 const DEFAULT_VIDEO_MAX_BITRATE = 650_000;
-const SCREEN_SHARE_MAX_BITRATE = 1_200_000;
 const AUDIO_MAX_BITRATE = 48_000;
 
 async function applySenderParameters(
   pc: RTCPeerConnection | null,
-  isScreenShare: boolean = false,
   videoQuality: '720p' | '480p' | '360p' = '480p'
 ): Promise<void> {
   if (!pc || pc.signalingState === 'closed') return;
   const qualityPreset = VIDEO_QUALITY_PRESETS[videoQuality] || VIDEO_QUALITY_PRESETS['480p'];
-  const targetVideoBitrate = isScreenShare ? SCREEN_SHARE_MAX_BITRATE : (qualityPreset.idealBitrate || DEFAULT_VIDEO_MAX_BITRATE);
-  const targetFrameRate = isScreenShare ? 20 : qualityPreset.frameRate || 25;
+  const targetVideoBitrate = qualityPreset.idealBitrate || DEFAULT_VIDEO_MAX_BITRATE;
+  const targetFrameRate = qualityPreset.frameRate || 25;
 
   for (const sender of pc.getSenders()) {
     const track = sender.track;
@@ -42,7 +38,7 @@ async function applySenderParameters(
     if (track.kind === 'video') {
       try {
         if ('contentHint' in track) {
-          (track as any).contentHint = isScreenShare ? 'detail' : 'motion';
+          (track as any).contentHint = 'motion';
         }
       } catch {
         // Ignore browsers without mutable contentHint
@@ -53,7 +49,7 @@ async function applySenderParameters(
         if (!params.encodings || params.encodings.length === 0) {
           params.encodings = [{}];
         }
-        (params as any).degradationPreference = isScreenShare ? 'maintain-resolution' : 'maintain-framerate';
+        (params as any).degradationPreference = 'maintain-framerate';
         params.encodings[0].maxBitrate = targetVideoBitrate;
         params.encodings[0].maxFramerate = targetFrameRate;
         await sender.setParameters(params);
@@ -100,7 +96,6 @@ export function useWebRTC({
   matchData,
   videoQuality = '480p',
   enableDiagnostics = true,
-  onScreenShareError,
 }: UseWebRTCProps) {
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<WebRTCConnectionStatus>('idle');
@@ -108,9 +103,6 @@ export function useWebRTC({
   const [isVideoDisabled, setIsVideoDisabled] = useState<boolean>(false);
   const [isRemoteAudioMuted, setIsRemoteAudioMuted] = useState<boolean>(false);
   const [isRemoteVideoDisabled, setIsRemoteVideoDisabled] = useState<boolean>(false);
-  const [isScreenSharing, setIsScreenSharing] = useState<boolean>(false);
-  const [isRemoteScreenSharing, setIsRemoteScreenSharing] = useState<boolean>(false);
-  const [screenStream, setScreenStream] = useState<MediaStream | null>(null);
   const [diagnostics, setDiagnostics] = useState<WebRTCDiagnostics>({
     rttMs: null,
     packetLossPercent: null,
@@ -133,16 +125,10 @@ export function useWebRTC({
   const remoteMediaStreamRef = useRef<MediaStream>(new MediaStream());
   const iceCandidatesQueue = useRef<RTCIceCandidateInit[]>([]);
   const iceWatchdogTimerRef = useRef<any>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const nativeScreenSessionStopRef = useRef<(() => void) | null>(null);
   const statsIntervalRef = useRef<any>(null);
   const isAudioMutedRef = useRef<boolean>(false);
   const isVideoDisabledRef = useRef<boolean>(false);
-  const isScreenSharingRef = useRef<boolean>(false);
   const pendingRenegotiationRef = useRef<boolean>(false);
-  const stopScreenShareRef = useRef<() => Promise<void>>(async () => {});
-  const onScreenShareErrorRef = useRef<((msg: string) => void) | undefined>(onScreenShareError);
-  onScreenShareErrorRef.current = onScreenShareError;
   const lastIceRestartAtRef = useRef<number>(0);
   const videoQualityRef = useRef<'720p' | '480p' | '360p'>(videoQuality);
   videoQualityRef.current = videoQuality;
@@ -155,9 +141,6 @@ export function useWebRTC({
   useEffect(() => {
     localStreamRef.current = localStream;
   }, [localStream]);
-
-  // Keep Screen Share visible on both desktop and mobile (Android/iPhone browsers & native wrappers).
-  const isScreenShareSupported = true;
 
   // Toggle Audio (Mute / Unmute) cleanly without mutating inside React state updaters
   const toggleAudio = useCallback((forceState?: boolean) => {
@@ -229,219 +212,12 @@ export function useWebRTC({
     }
   }, [socket, matchData]);
 
-  // Stop Screen Sharing
-  const stopScreenShare = useCallback(async () => {
-    if (nativeScreenSessionStopRef.current) {
-      try {
-        nativeScreenSessionStopRef.current();
-      } catch {
-        // ignore
-      }
-      nativeScreenSessionStopRef.current = null;
-    }
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(track => track.stop());
-      screenStreamRef.current = null;
-    }
-    isScreenSharingRef.current = false;
-    setScreenStream(null);
-    setIsScreenSharing(false);
-
-    // Revert WebRTC sender track back to camera video track (or clear safely if audio-only)
-    const activeLocal = localStreamRef.current;
-    if (peerConnectionRef.current) {
-      const cameraVideoTrack = activeLocal?.getVideoTracks()[0] || null;
-      const senders = peerConnectionRef.current.getSenders();
-      const videoSender = senders.find(s => s.track && s.track.kind === 'video')
-        || peerConnectionRef.current.getTransceivers().find(tr => tr.receiver?.track?.kind === 'video')?.sender;
-      if (videoSender) {
-        try {
-          if (cameraVideoTrack) {
-            cameraVideoTrack.enabled = !isVideoDisabledRef.current;
-            await videoSender.replaceTrack(cameraVideoTrack);
-            await applySenderParameters(peerConnectionRef.current, false, videoQualityRef.current);
-            console.log('[WebRTC] Reverted video track to camera.');
-          } else {
-            await videoSender.replaceTrack(null);
-            console.log('[WebRTC] Cleared screen share track cleanly (audio-only mode).');
-          }
-        } catch (err) {
-          console.warn('[WebRTC] Error replacing track back to camera:', err);
-        }
-      }
-    }
-
-    if (socket && matchData) {
-      socket.emit('screen_share_change', {
-        roomId: matchData.roomId,
-        isSharing: false
-      });
-    }
-  }, [socket, matchData]);
-
-  stopScreenShareRef.current = stopScreenShare;
-
-  // Start Screen Sharing
-  const startScreenShare = useCallback(async (): Promise<boolean> => {
-    const capability = getScreenShareCapability();
-
-    if (!capability.hasNativeCapture && !capability.hasBrowserDisplayMedia) {
-      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-      if (/iPhone|iPad|iPod/i.test(ua)) {
-        onScreenShareErrorRef.current?.(
-          'iPhone Safari does not allow system-wide screen capture across apps (like Instagram). Open Mingleo inside the native iOS app (ReplayKit Broadcast) to share your full screen.'
-        );
-      } else if (/Android/i.test(ua)) {
-        onScreenShareErrorRef.current?.(
-          'Full-device screen sharing across other apps requires the Mingleo Android app (MediaProjection) because Android Chrome does not expose system screen capture on this device.'
-        );
-      } else {
-        onScreenShareErrorRef.current?.('Screen sharing is not supported in this browser.');
-      }
-      return false;
-    }
-
-    try {
-      let displayStream: MediaStream;
-      if (capability.hasNativeCapture) {
-        const nativeSession = await startNativeScreenShareSession(() => {
-          void stopScreenShareRef.current();
-        });
-        nativeScreenSessionStopRef.current = nativeSession.stop;
-        displayStream = nativeSession.stream;
-      } else {
-        displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: {
-            cursor: 'always',
-          } as any,
-          audio: false
-        });
-      }
-
-      const screenVideoTrack = displayStream.getVideoTracks()[0];
-      if (!screenVideoTrack) {
-        onScreenShareErrorRef.current?.('No screen video track was selected.');
-        return false;
-      }
-      if ('contentHint' in screenVideoTrack) {
-        try {
-          (screenVideoTrack as any).contentHint = 'detail';
-        } catch {
-          // ignore
-        }
-      }
-
-      screenStreamRef.current = displayStream;
-      isScreenSharingRef.current = true;
-      setScreenStream(displayStream);
-      setIsScreenSharing(true);
-
-      // Replace active video track on peer connection (including transceiver fallback)
-      const pc = peerConnectionRef.current;
-      if (pc && pc.signalingState !== 'closed') {
-        const senders = pc.getSenders();
-        const videoSender =
-          senders.find(s => s.track && s.track.kind === 'video') ||
-          pc.getTransceivers().find(tr => tr.receiver?.track?.kind === 'video')?.sender;
-        if (videoSender) {
-          await videoSender.replaceTrack(screenVideoTrack);
-          await applySenderParameters(pc, true, videoQualityRef.current);
-          console.log('[WebRTC] Replaced video track with screen capture.');
-        } else {
-          pc.addTrack(screenVideoTrack, displayStream);
-          await applySenderParameters(pc, true, videoQualityRef.current);
-          if (socket && matchData) {
-            if (pc.signalingState === 'stable') {
-              const offer = await pc.createOffer();
-              await pc.setLocalDescription(offer);
-              socket.emit('signal_offer', {
-                roomId: matchData.roomId,
-                to: matchData.peerSocketId,
-                sdp: offer
-              });
-            } else {
-              pendingRenegotiationRef.current = true;
-            }
-          }
-        }
-      }
-
-      // Handle native browser "Stop sharing" floating bar button using latest stopScreenShare ref
-      screenVideoTrack.onended = () => {
-        console.log('[WebRTC] Native screen share ended by user.');
-        void stopScreenShareRef.current();
-      };
-
-      if (socket && matchData) {
-        socket.emit('screen_share_change', {
-          roomId: matchData.roomId,
-          isSharing: true
-        });
-      }
-
-      return true;
-    } catch (err: any) {
-      if (nativeScreenSessionStopRef.current) {
-        try {
-          nativeScreenSessionStopRef.current();
-        } catch {
-          // ignore
-        }
-        nativeScreenSessionStopRef.current = null;
-      }
-      const errName = err?.name || '';
-      const rawMsg = String(err?.message || '').trim();
-      const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError' || errName === 'AbortError') {
-        onScreenShareErrorRef.current?.('Screen sharing permission was denied or cancelled.');
-      } else if (errName === 'NotSupportedError' || /^not supported$/i.test(rawMsg)) {
-        if (/iPhone|iPad|iPod/i.test(ua)) {
-          onScreenShareErrorRef.current?.(
-            'iPhone Safari does not allow system-wide screen capture across apps. Use the Mingleo iOS native app (ReplayKit Broadcast) for full-device screen sharing.'
-          );
-        } else if (/Android/i.test(ua)) {
-          onScreenShareErrorRef.current?.(
-            'Android Chrome does not expose system screen capture across apps here. Use the Mingleo Android native app (MediaProjection) for full-device screen sharing.'
-          );
-        } else {
-          onScreenShareErrorRef.current?.(
-            'Screen sharing is unavailable or blocked in this browser window. Use standard desktop Chrome or Edge with screen-capture permission enabled.'
-          );
-        }
-      } else {
-        console.warn('[WebRTC] Screen share unavailable:', rawMsg || err);
-        onScreenShareErrorRef.current?.(
-          rawMsg || 'Screen sharing is unavailable or blocked in this browser window.'
-        );
-      }
-      return false;
-    }
-  }, [matchData, socket, stopScreenShare]);
-
   // Cleanup WebRTC connection
   const cleanupConnection = useCallback(() => {
     if (iceWatchdogTimerRef.current) {
       clearTimeout(iceWatchdogTimerRef.current);
       iceWatchdogTimerRef.current = null;
     }
-
-    if (nativeScreenSessionStopRef.current) {
-      try {
-        nativeScreenSessionStopRef.current();
-      } catch {
-        // ignore
-      }
-      nativeScreenSessionStopRef.current = null;
-    }
-
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(t => t.stop());
-      screenStreamRef.current = null;
-    }
-    isScreenSharingRef.current = false;
-    setScreenStream(null);
-    setIsScreenSharing(false);
-    setIsRemoteScreenSharing(false);
 
     if (statsIntervalRef.current) {
       clearInterval(statsIntervalRef.current);
@@ -549,7 +325,7 @@ export function useWebRTC({
 
     const activeSenders = pc.getSenders();
     console.log(`[WebRTC] Senders verified: Audio=${activeSenders.some(s => s.track?.kind === 'audio')}, Video=${activeSenders.some(s => s.track?.kind === 'video')}`);
-    void applySenderParameters(pc, isScreenSharingRef.current, videoQualityRef.current);
+    void applySenderParameters(pc, videoQualityRef.current);
 
     // 3. Handle remote track reception cleanly into a single stable MediaStream
     pc.ontrack = (event) => {
@@ -649,7 +425,7 @@ export function useWebRTC({
       }
       if (pc.connectionState === 'connected') {
         setConnectionStatus('connected');
-        void applySenderParameters(pc, isScreenSharingRef.current, videoQualityRef.current);
+        void applySenderParameters(pc, videoQualityRef.current);
         if (iceWatchdogTimerRef.current) {
           clearTimeout(iceWatchdogTimerRef.current);
           iceWatchdogTimerRef.current = null;
@@ -727,7 +503,7 @@ export function useWebRTC({
           if (pc.signalingState === 'closed') return;
           console.log(`[WebRTC] Created SDP Offer (m=audio:${offer.sdp?.includes('m=audio')}, m=video:${offer.sdp?.includes('m=video')})`);
           await pc.setLocalDescription(offer);
-          void applySenderParameters(pc, isScreenSharingRef.current, videoQualityRef.current);
+          void applySenderParameters(pc, videoQualityRef.current);
           socket.emit('signal_offer', {
             roomId: matchData.roomId,
             to: matchData.peerSocketId,
@@ -766,7 +542,7 @@ export function useWebRTC({
         const answer = await activePc.createAnswer();
         console.log(`[WebRTC] Created SDP Answer (m=audio:${answer.sdp?.includes('m=audio')}, m=video:${answer.sdp?.includes('m=video')})`);
         await activePc.setLocalDescription(answer);
-        void applySenderParameters(activePc, isScreenSharingRef.current, videoQualityRef.current);
+        void applySenderParameters(activePc, videoQualityRef.current);
 
         socket.emit('signal_answer', {
           roomId: matchData.roomId,
@@ -823,11 +599,6 @@ export function useWebRTC({
       }
     };
 
-    const handleRemoteScreenShareChange = (data: { isSharing: boolean; from: string }) => {
-      console.log(`[WebRTC] Remote partner screen share state: ${data.isSharing}`);
-      setIsRemoteScreenSharing(data.isSharing);
-    };
-
     const handleRemoteMediaStateChange = (data: { isAudioMuted?: boolean; isVideoDisabled?: boolean; from: string }) => {
       console.log('[WebRTC] Received remote media state change:', data);
       const activeRemoteStream = remoteMediaStreamRef.current;
@@ -866,7 +637,6 @@ export function useWebRTC({
     socket.on('signal_offer', handleSignalOffer);
     socket.on('signal_answer', handleSignalAnswer);
     socket.on('signal_ice', handleSignalIce);
-    socket.on('remote_screen_share_change', handleRemoteScreenShareChange);
     socket.on('remote_media_state_change', handleRemoteMediaStateChange);
 
     return () => {
@@ -874,7 +644,6 @@ export function useWebRTC({
       socket.off('signal_offer', handleSignalOffer);
       socket.off('signal_answer', handleSignalAnswer);
       socket.off('signal_ice', handleSignalIce);
-      socket.off('remote_screen_share_change', handleRemoteScreenShareChange);
       socket.off('remote_media_state_change', handleRemoteMediaStateChange);
       cleanupConnection();
     };
@@ -901,10 +670,6 @@ export function useWebRTC({
           } catch {
             // ignore
           }
-        }
-        // Preserve active screen share track instead of overwriting it with camera track
-        if (isScreenSharingRef.current) {
-          return;
         }
       }
       const sender = senders.find(s => s.track && s.track.kind === track.kind);
@@ -942,7 +707,7 @@ export function useWebRTC({
     });
 
     if (updatedSender) {
-      void applySenderParameters(pc, isScreenSharingRef.current, videoQualityRef.current);
+      void applySenderParameters(pc, videoQualityRef.current);
     }
 
     if (needsRenegotiation && socket) {
@@ -972,7 +737,7 @@ export function useWebRTC({
   useEffect(() => {
     const pc = peerConnectionRef.current;
     if (!pc || pc.signalingState === 'closed') return;
-    void applySenderParameters(pc, isScreenSharingRef.current, videoQuality);
+    void applySenderParameters(pc, videoQuality);
   }, [videoQuality]);
 
   // Real-time WebRTC Performance & Voice Communication Statistics (getStats)
@@ -1082,20 +847,14 @@ export function useWebRTC({
 
   return {
     remoteStream,
-    screenStream,
     connectionStatus,
     isAudioMuted,
     isVideoDisabled,
     isRemoteAudioMuted,
     isRemoteVideoDisabled,
-    isScreenSharing,
-    isRemoteScreenSharing,
-    isScreenShareSupported,
     diagnostics,
     toggleAudio,
     toggleVideo,
-    startScreenShare,
-    stopScreenShare,
     cleanupConnection
   };
 }

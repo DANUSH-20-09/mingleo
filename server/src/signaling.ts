@@ -259,20 +259,6 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       }
     });
 
-    // Screen Sharing State Change
-    socket.on('screen_share_change', (data: { roomId: string; isSharing: boolean }) => {
-      if (!data || typeof data.roomId !== 'string') return;
-      const room = store.getRoom(data.roomId);
-      if (!room || (room.peerA !== socket.id && room.peerB !== socket.id)) return;
-      const otherSocketId = room.peerA === socket.id ? room.peerB : room.peerA;
-      if (otherSocketId) {
-        io.to(otherSocketId).emit('remote_screen_share_change', {
-          isSharing: !!data.isSharing,
-          from: socket.id
-        });
-      }
-    });
-
     // Audio Mute & Camera Toggle Relay (Synchronizes peer indicators cleanly)
     socket.on('media_state_change', (data: { roomId: string; isAudioMuted?: boolean; isVideoDisabled?: boolean }) => {
       if (!data || typeof data.roomId !== 'string') return;

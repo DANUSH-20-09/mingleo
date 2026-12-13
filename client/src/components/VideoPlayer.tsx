@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState, memo } from 'react';
-import { User, VideoOff, MicOff, Monitor, VolumeX } from 'lucide-react';
+import { User, VideoOff, MicOff, VolumeX } from 'lucide-react';
 
 interface VideoPlayerProps {
   stream: MediaStream | null;
@@ -9,7 +9,6 @@ interface VideoPlayerProps {
   isMirrored?: boolean;
   label?: string;
   isVideoOff?: boolean;
-  isScreenShare?: boolean;
   showAudioRing?: boolean;
   muteVideoElement?: boolean;
   audioOutputId?: string;
@@ -24,7 +23,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
   isMirrored = false,
   label,
   isVideoOff = false,
-  isScreenShare = false,
   muteVideoElement = false,
   audioOutputId = '',
   className = '',
@@ -249,11 +247,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
         }}
         className={`w-full h-full ${
           isDisplayingVideo ? 'opacity-100 block' : 'opacity-0 pointer-events-none absolute inset-0'
-        } ${
-          isScreenShare
-            ? 'object-contain bg-black'
-            : `object-cover ${isMirrored ? 'video-mirrored' : ''}`
-        }`}
+        } object-cover ${isMirrored ? 'video-mirrored' : ''}`}
       />
 
       {/* Non-blocking status overlay while waiting for first remote keyframe */}
@@ -306,7 +300,6 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = memo(({
       {label && (
         <div className="absolute top-3 left-3 z-20 flex items-center gap-2 pointer-events-none">
           <div className="px-2.5 py-1 rounded-full bg-dark-950/80 backdrop-blur border border-slate-700/80 text-[11px] font-bold text-white flex items-center gap-1.5 shadow-md">
-            {isScreenShare && <Monitor className="w-3.5 h-3.5 text-brand-cyan animate-pulse" />}
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             <span>{label}</span>
           </div>

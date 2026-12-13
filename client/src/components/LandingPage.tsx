@@ -28,10 +28,6 @@ interface LandingPageProps {
   isVideoDisabled: boolean;
   isRemoteAudioMuted?: boolean;
   isRemoteVideoDisabled?: boolean;
-  isScreenSharing?: boolean;
-  isRemoteScreenSharing?: boolean;
-  isScreenShareSupported?: boolean;
-  onToggleScreenShare?: () => void;
   strangerName?: string;
   onToggleCam: () => void;
   onToggleMic: () => void;
@@ -58,10 +54,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   isVideoDisabled,
   isRemoteAudioMuted = false,
   isRemoteVideoDisabled = false,
-  isScreenSharing = false,
-  isRemoteScreenSharing = false,
-  isScreenShareSupported = true,
-  onToggleScreenShare,
   strangerName = 'Stranger',
   onToggleCam,
   onToggleMic,
@@ -259,10 +251,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               isVideoDisabled={isVideoDisabled}
               isRemoteAudioMuted={isRemoteAudioMuted}
               isRemoteVideoDisabled={isRemoteVideoDisabled}
-              isScreenSharing={isScreenSharing}
-              isRemoteScreenSharing={isRemoteScreenSharing}
-              isScreenShareSupported={isScreenShareSupported}
-              onToggleScreenShare={onToggleScreenShare}
               strangerName={strangerName}
               selectedLanguageName={currentLangObj.name}
               onToggleCam={onToggleCam}

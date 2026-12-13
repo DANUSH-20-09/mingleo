@@ -59,25 +59,18 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
 
   const {
     remoteStream,
-    screenStream,
     isAudioMuted,
     isVideoDisabled,
     isRemoteAudioMuted,
     isRemoteVideoDisabled,
-    isScreenSharing,
-    isRemoteScreenSharing,
-    isScreenShareSupported,
     toggleAudio,
     toggleVideo,
-    startScreenShare,
-    stopScreenShare,
   } = useWebRTC({
     socket,
     localStream,
     matchData,
     videoQuality: settings.videoQuality,
     enableDiagnostics: false,
-    onScreenShareError: (msg) => setActionError(msg),
   });
 
   // Entry intro animation state
@@ -235,9 +228,6 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
   const currentUserId = socket?.id || guestId;
 
   const handleLogout = async () => {
-    if (isScreenSharing) {
-      await stopScreenShare();
-    }
     endCall();
     stopMedia();
     logout();
@@ -259,16 +249,12 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
         <MingleoLiveRoom
           localStream={localStream}
           remoteStream={remoteStream}
-          screenStream={screenStream}
           isSearching={isSearching}
           isConnected={isConnected}
           isAudioMuted={isAudioMuted}
           isVideoDisabled={isVideoDisabled}
           isRemoteAudioMuted={isRemoteAudioMuted}
           isRemoteVideoDisabled={isRemoteVideoDisabled}
-          isScreenSharing={isScreenSharing}
-          isRemoteScreenSharing={isRemoteScreenSharing}
-          isScreenShareSupported={isScreenShareSupported}
           mirrorSelfVideo={settings.mirrorSelfVideo}
           selectedAudioOutputId={settings.selectedAudioOutputId}
           mediaState={mediaState}
@@ -281,8 +267,6 @@ export const AppContent: React.FC<AppContentProps> = ({ settings, onUpdateSettin
           isModalOpen={isModalOrOverlayOpen}
           onToggleCam={handleToggleCam}
           onToggleMic={handleToggleMic}
-          onStartScreenShare={startScreenShare}
-          onStopScreenShare={stopScreenShare}
           onEndCall={handleEndCall}
           onNext={handleNextMatch}
           onStartChat={handleStartVideoChat}

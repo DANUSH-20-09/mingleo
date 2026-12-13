@@ -13,11 +13,7 @@ import {
   Settings,
   Maximize2,
   Minimize2,
-  Monitor,
-  Square,
-  AlertTriangle,
   X,
-  Lock,
   Volume2,
   VolumeX,
   Activity,
@@ -63,20 +59,14 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
 
   const {
     remoteStream,
-    screenStream,
     connectionStatus,
     isAudioMuted,
     isVideoDisabled,
     isRemoteAudioMuted,
     isRemoteVideoDisabled,
-    isScreenSharing,
-    isRemoteScreenSharing,
-    isScreenShareSupported,
     diagnostics,
     toggleAudio,
     toggleVideo,
-    startScreenShare,
-    stopScreenShare,
   } = useWebRTC({
     socket,
     localStream,
@@ -87,7 +77,6 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
   const [isReportOpen, setIsReportOpen] = useState<boolean>(false);
   const [isBlockOpen, setIsBlockOpen] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [showScreenSharePrompt, setShowScreenSharePrompt] = useState<boolean>(false);
   const [isAudioAutoplayBlocked, setIsAudioAutoplayBlocked] = useState<boolean>(false);
   const [isDiagnosticsOpen, setIsDiagnosticsOpen] = useState<boolean>(false);
 
@@ -165,9 +154,6 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
   }, [toggleAudio, toggleVideo]);
 
   const handleNextMatch = () => {
-    if (isScreenSharing) {
-      stopScreenShare();
-    }
     nextMatch(true);
   };
 
@@ -182,30 +168,8 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
   };
 
   const handleEndSession = () => {
-    if (isScreenSharing) {
-      stopScreenShare();
-    }
     endCall();
     onExitToSetup();
-  };
-
-  const handleShareScreenClick = () => {
-    if (!isScreenShareSupported) {
-      alert('Screen sharing is not supported on this browser or mobile device. Please use a desktop browser (Chrome, Edge, Firefox, Safari).');
-      return;
-    }
-
-    if (isScreenSharing) {
-      stopScreenShare();
-    } else {
-      // Show quick privacy reminder before prompt
-      setShowScreenSharePrompt(true);
-    }
-  };
-
-  const handleConfirmStartScreenShare = async () => {
-    setShowScreenSharePrompt(false);
-    await startScreenShare();
   };
 
   const unreadMessagesCount = messages.length;
@@ -214,27 +178,6 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
     <div className="relative w-full h-[calc(100vh-65px)] flex flex-col justify-between bg-dark-950 overflow-hidden select-none">
       {/* Floating Reaction Bursts */}
       <ReactionBursts reaction={lastReaction} />
-
-      {/* Persistent Screen Sharing Indicator Banners */}
-      {isScreenSharing && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-brand-cyan/20 border border-brand-cyan text-brand-cyan text-xs font-bold flex items-center gap-2 shadow-glow-cyan backdrop-blur-md">
-          <Monitor className="w-3.5 h-3.5 animate-pulse" />
-          <span>You are sharing your screen</span>
-          <button
-            onClick={stopScreenShare}
-            className="ml-2 px-2 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold uppercase transition-colors"
-          >
-            Stop
-          </button>
-        </div>
-      )}
-
-      {isRemoteScreenSharing && !isScreenSharing && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-brand-purple/30 border border-brand-purple text-brand-purple text-xs font-bold flex items-center gap-2 shadow-glow-purple backdrop-blur-md">
-          <Monitor className="w-3.5 h-3.5 animate-pulse" />
-          <span>Stranger is sharing their screen</span>
-        </div>
-      )}
 
       {/* Dedicated Hidden Remote Audio Element (Never affected by video layout/mounting) */}
       <audio
@@ -394,31 +337,18 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
 
       {/* Main Dual Video Layout */}
       <div className="relative flex-1 w-full h-full p-2 sm:p-4 flex items-center justify-center">
-        {/* Remote Stranger Main Stage Video OR Shared Screen */}
+        {/* Remote Stranger Main Stage Video */}
         <div className="relative w-full h-full max-w-6xl max-h-[82vh] mx-auto rounded-3xl overflow-hidden shadow-2xl">
-          {/* If local user is sharing, main stage displays the local screen capture */}
-          {isScreenSharing && screenStream ? (
-            <VideoPlayer
-              stream={screenStream}
-              label="Your Shared Screen"
-              isVideoOff={false}
-              isScreenShare={true}
-              showAudioRing={false}
-              className="w-full h-full"
-            />
-          ) : (
-            <VideoPlayer
-              stream={remoteStream}
-              label={isRemoteScreenSharing ? `${matchData?.peerName || 'Stranger'}'s Screen` : (matchData ? matchData.peerName : 'Waiting for Match...')}
-              isVideoOff={isRemoteVideoDisabled}
-              isRemoteMuted={isRemoteAudioMuted}
-              isScreenShare={isRemoteScreenSharing}
-              muteVideoElement={true}
-              className="w-full h-full"
-            />
-          )}
+          <VideoPlayer
+            stream={remoteStream}
+            label={matchData ? matchData.peerName : 'Waiting for Match...'}
+            isVideoOff={isRemoteVideoDisabled}
+            isRemoteMuted={isRemoteAudioMuted}
+            muteVideoElement={true}
+            className="w-full h-full"
+          />
 
-          {/* Picture-in-Picture Self Video / Remote Video (Floating / Draggable) */}
+          {/* Picture-in-Picture Self Video (Floating / Draggable) */}
           <motion.div
             drag
             dragConstraints={{ top: 0, left: -400, right: 0, bottom: 200 }}
@@ -426,28 +356,16 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
             whileHover={{ scale: 1.02 }}
             className="absolute bottom-20 right-4 sm:bottom-6 sm:right-6 z-20 w-32 h-24 sm:w-56 sm:h-36 rounded-2xl overflow-hidden border-2 border-brand-purple/70 shadow-glow-purple cursor-grab active:cursor-grabbing backdrop-blur bg-dark-950"
           >
-            {/* If local user is sharing screen, PiP shows remote stranger camera */}
-            {isScreenSharing ? (
-              <VideoPlayer
-                stream={remoteStream}
-                label={matchData?.peerName || 'Stranger'}
-                isVideoOff={isRemoteVideoDisabled}
-                isRemoteMuted={isRemoteAudioMuted}
-                muteVideoElement={true}
-                className="w-full h-full"
-              />
-            ) : (
-              <VideoPlayer
-                stream={localStream}
-                isLocal={true}
-                isMuted={isAudioMuted}
-                isVideoOff={isVideoDisabled}
-                isMirrored={settings.mirrorSelfVideo}
-                label="YOU"
-                showAudioRing={true}
-                className="w-full h-full"
-              />
-            )}
+            <VideoPlayer
+              stream={localStream}
+              isLocal={true}
+              isMuted={isAudioMuted}
+              isVideoOff={isVideoDisabled}
+              isMirrored={settings.mirrorSelfVideo}
+              label="YOU"
+              showAudioRing={true}
+              className="w-full h-full"
+            />
           </motion.div>
         </div>
 
@@ -503,29 +421,6 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
             title={isVideoDisabled ? 'Turn Camera On (V)' : 'Turn Camera Off (V)'}
           >
             {isVideoDisabled ? <VideoOff className="w-4 h-4" /> : <Video className="w-4 h-4" />}
-          </button>
-
-          {/* SCREEN SHARING BUTTON */}
-          <button
-            onClick={handleShareScreenClick}
-            className={`p-2.5 rounded-xl sm:rounded-full text-xs font-semibold border transition-all flex items-center gap-1.5 ${
-              isScreenSharing
-                ? 'bg-rose-600 text-white border-rose-400 shadow-glow-pink animate-pulse'
-                : 'glass-button text-slate-200 hover:text-white border-slate-700 hover:border-brand-cyan/50'
-            }`}
-            title={isScreenSharing ? 'Stop Screen Sharing' : 'Share Screen with Stranger'}
-          >
-            {isScreenSharing ? (
-              <>
-                <Square className="w-4 h-4 fill-white" />
-                <span className="hidden md:inline font-bold">Stop Share</span>
-              </>
-            ) : (
-              <>
-                <Monitor className="w-4 h-4 text-brand-cyan" />
-                <span className="hidden md:inline font-bold">Share Screen</span>
-              </>
-            )}
           </button>
 
           {/* Text Chat Drawer Toggle */}
@@ -599,69 +494,12 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
         </div>
       </div>
 
-      {/* Screen Share Privacy Notice Confirmation Modal */}
-      {showScreenSharePrompt && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md">
-          <div className="w-full max-w-md glass-panel rounded-3xl p-6 border border-slate-700 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-200">
-            <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-brand-cyan/20 border border-brand-cyan/30 flex items-center justify-center text-brand-cyan">
-                  <Monitor className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-white">Share Your Screen</h3>
-                  <p className="text-[11px] text-slate-400">Stream your window, tab, or desktop in real time</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowScreenSharePrompt(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3.5 rounded-2xl bg-amber-950/30 border border-amber-500/40 text-xs text-amber-200 space-y-1.5">
-              <div className="flex items-center gap-1.5 font-bold text-amber-300">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>Privacy & Safety Reminder</span>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-300">
-                Make sure your screen does <strong>not</strong> show passwords, banking applications, private chats, or personal information.
-              </p>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-              <Lock className="w-3.5 h-3.5 text-brand-purple" />
-              <span>VibeConnect streams peer-to-peer and never records your screen.</span>
-            </div>
-
-            <div className="flex items-center justify-end gap-2.5 pt-2">
-              <button
-                onClick={() => setShowScreenSharePrompt(false)}
-                className="px-4 py-2 rounded-xl bg-slate-800 text-xs font-semibold text-slate-300 hover:text-white"
-              >
-                Cancel
-              </button>
-              <button
-                onClick={handleConfirmStartScreenShare}
-                className="px-5 py-2 rounded-xl bg-gradient-to-r from-brand-purple to-brand-cyan font-bold text-white text-xs shadow-glow-purple hover:shadow-glow-cyan transition-all flex items-center gap-1.5"
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                <span>Select Screen to Share</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Report Modal */}
       <ReportModal
         isOpen={isReportOpen}
         targetName={matchData?.peerName || 'Current Stranger'}
         onClose={() => setIsReportOpen(false)}
         onSubmitReport={(category, details) => {
-          if (isScreenSharing) stopScreenShare();
           reportCurrentPartner(category, details);
           setIsReportOpen(false);
         }}
@@ -673,7 +511,6 @@ export const VideoChatScreen: React.FC<VideoChatScreenProps> = ({
         targetName={matchData?.peerName || 'Current Stranger'}
         onClose={() => setIsBlockOpen(false)}
         onConfirmBlock={() => {
-          if (isScreenSharing) stopScreenShare();
           blockCurrentPartner();
           setIsBlockOpen(false);
         }}
