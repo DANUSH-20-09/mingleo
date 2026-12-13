@@ -1,8 +1,8 @@
 import { LanguageInfo, VideoQualityPreset } from '../types';
 
 // App Name Configuration - Easily customizable in one place
-export const APP_NAME = 'Mingleo';
-export const APP_TAGLINE = 'Random Video Chat • One click. A new connection.';
+export const APP_NAME = 'RandomVibz';
+export const APP_TAGLINE = 'Meet Random. Connect Naturally. Feel the Vibe.';
 
 /**
  * Resolves the backend base URL cleanly for both local dev/preview and production.

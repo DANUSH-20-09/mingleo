@@ -1221,7 +1221,7 @@ export function createAuthRouter(): Router {
         sanitizeDisplayName(info.name) ||
         sanitizeDisplayName(existing?.name) ||
         sanitizeDisplayName(email.split('@')[0]) ||
-        'Mingleo User';
+        'RandomVibz User';
       const wasAlreadyVerified = existing?.emailVerified === true;
 
       // Never allow Google Sign-In to implicitly validate an unverified pre-hijacked password

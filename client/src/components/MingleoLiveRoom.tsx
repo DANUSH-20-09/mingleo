@@ -337,8 +337,8 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
               type="button"
               onClick={onOpenAbout}
               className="flex items-center gap-1.5 p-1.5 md:px-2.5 md:py-1.5 bg-[#131b30] hover:bg-[#1a2542] border border-slate-700 hover:border-blue-500/50 rounded-full text-xs font-semibold text-slate-300 shadow-sm transition-all shrink-0"
-              title="About Mingleo & Privacy"
-              aria-label="About Mingleo & Privacy"
+              title="About RandomVibz & Privacy"
+              aria-label="About RandomVibz & Privacy"
             >
               <Info className="w-3.5 h-3.5 text-blue-400" />
               <span className="hidden md:inline">About</span>
@@ -485,11 +485,11 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
                 </button>
               )}
 
-              {/* Watermark at Bottom-Left: mingleo.com */}
+              {/* Watermark at Bottom-Left: randomvibz */}
               <div className="absolute bottom-3 left-3 pointer-events-none select-none z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/10 shadow-sm">
                 <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
                 <span className="text-xs font-semibold tracking-tight text-white/90">
-                  Stranger • mingleo<span className="text-cyan-400">.com</span>
+                  Stranger • random<span className="text-cyan-400">vibz</span>
                 </span>
               </div>
 
@@ -643,7 +643,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
             <div className="flex items-center gap-2">
               <span className={`w-2 h-2 rounded-full ${isConnected ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
               <span className="font-bold text-slate-200">
-                {isConnected ? 'Live Stranger Chat' : isSearching ? 'Searching...' : 'Mingleo Chat'}
+                {isConnected ? 'Live Stranger Chat' : isSearching ? 'Searching...' : 'RandomVibz Chat'}
               </span>
             </div>
             <span className="text-[10px] text-cyan-400 font-mono">
@@ -806,7 +806,7 @@ export const MingleoLiveRoom: React.FC<MingleoLiveRoomProps> = ({
       {/* Modern Compact Footer */}
       <footer className="py-2.5 px-4 flex flex-wrap items-center justify-between text-[11px] text-slate-500 border-t border-slate-800/80 bg-[#0c1122]/90">
         <div>
-          <span>Mingleo • Strict language isolation matching in </span>
+          <span>RandomVibz • Strict language isolation matching in </span>
           <strong className="text-cyan-400">{currentLangObj.name}</strong>
         </div>
         <div className="flex items-center gap-3">

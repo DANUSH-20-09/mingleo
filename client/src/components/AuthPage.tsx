@@ -78,7 +78,7 @@ export const AuthPage: React.FC = () => {
       if (queryEmail) setEmail(queryEmail);
       setUnverifiedEmail(null);
       setErrorMsg(null);
-      setInfoMsg('Email verified! Continue with Google to access Mingleo.');
+      setInfoMsg('Email verified! Continue with Google to access RandomVibz.');
       return;
     }
 
@@ -360,11 +360,11 @@ export const AuthPage: React.FC = () => {
             <MingleoLogo size="lg" />
           </div>
           <h1 className="text-xl font-extrabold text-white tracking-tight">
-            {mode === 'login' ? 'Welcome back' : 'Create your Mingleo account'}
+            {mode === 'login' ? 'Welcome back' : 'Create your RandomVibz account'}
           </h1>
           <p className="text-xs text-slate-400">
             {mode === 'login'
-              ? 'Continue with Google to join live random video chat worldwide.'
+              ? 'Meet Random. Connect Naturally. Feel the Vibe.'
               : 'Sign up in seconds to start meeting people worldwide.'}
           </p>
         </div>

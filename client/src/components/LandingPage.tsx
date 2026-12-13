@@ -101,7 +101,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="space-y-1">
               <h1 className="text-4xl sm:text-5xl lg:text-[54px] font-black tracking-tight leading-[1.08]">
                 <span className="bg-gradient-to-r from-[#00d2ff] via-[#4d88ff] to-[#f000ff] bg-clip-text text-transparent block drop-shadow-sm">
-                  Mingleo
+                  RandomVibz
                 </span>
                 <span className="text-slate-900 dark:text-white block mt-1">
                   Random Video Chat
@@ -111,7 +111,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
             {/* Tagline */}
             <h2 className="text-lg sm:text-xl font-bold text-slate-800 dark:text-slate-100">
-              One click. A new connection.
+              Meet Random. Connect Naturally. Feel the Vibe.
             </h2>
 
             {/* Subtitle Description */}

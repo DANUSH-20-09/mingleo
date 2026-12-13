@@ -54,32 +54,32 @@ function buildOtpEmailContent(payload: VerificationEmailPayload) {
   const safeOtp = escapeHtml(payload.otp);
   const subject =
     purpose === 'login'
-      ? 'Your Mingleo login verification code'
+      ? 'Your RandomVibz login verification code'
       : purpose === 'reset'
-      ? 'Your Mingleo password reset code'
-      : 'Your Mingleo email verification code';
+      ? 'Your RandomVibz password reset code'
+      : 'Your RandomVibz email verification code';
 
   const heading =
     purpose === 'login'
-      ? 'Your Mingleo Login OTP'
+      ? 'Your RandomVibz Login OTP'
       : purpose === 'reset'
       ? 'Reset Your Password'
       : 'Verify Your Email Address';
   const intro =
     purpose === 'login'
-      ? `Hi ${safeName}, enter the 6-digit one-time verification code below to sign in to Mingleo:`
+      ? `Hi ${safeName}, enter the 6-digit one-time verification code below to sign in to RandomVibz:`
       : purpose === 'reset'
-      ? `Hi ${safeName}, enter the 6-digit verification code below to reset your Mingleo password:`
-      : `Hi ${safeName}, thanks for signing up for Mingleo! Enter the 6-digit OTP code below to verify your email address:`;
+      ? `Hi ${safeName}, enter the 6-digit verification code below to reset your RandomVibz password:`
+      : `Hi ${safeName}, thanks for signing up for RandomVibz! Enter the 6-digit OTP code below to verify your email address:`;
 
   const text = [
     `Hi ${payload.name || 'there'},`,
     '',
     purpose === 'login'
-      ? 'Use the following 6-digit OTP code to sign in to your Mingleo account:'
+      ? 'Use the following 6-digit OTP code to sign in to your RandomVibz account:'
       : purpose === 'reset'
-      ? 'Use the following 6-digit OTP code to reset your Mingleo password:'
-      : 'Use the following 6-digit OTP code to verify your Mingleo email address:',
+      ? 'Use the following 6-digit OTP code to reset your RandomVibz password:'
+      : 'Use the following 6-digit OTP code to verify your RandomVibz email address:',
     '',
     `OTP Code: ${payload.otp}`,
     '',
@@ -90,7 +90,7 @@ function buildOtpEmailContent(payload: VerificationEmailPayload) {
 <html>
   <body style="margin:0;padding:24px;background:#070b14;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;">
     <div style="max-width:520px;margin:0 auto;background:#0c1222;border:1px solid #1e293b;border-radius:16px;padding:28px;">
-      <div style="font-size:20px;font-weight:800;color:#22d3ee;letter-spacing:-0.02em;margin-bottom:12px;">Mingleo</div>
+      <div style="font-size:20px;font-weight:800;color:#22d3ee;letter-spacing:-0.02em;margin-bottom:12px;">RandomVibz</div>
       <h1 style="font-size:18px;font-weight:700;color:#ffffff;margin:0 0 12px;">${heading}</h1>
       <p style="font-size:14px;line-height:1.6;color:#cbd5e1;margin:0 0 20px;">
         ${intro}
@@ -254,7 +254,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
 
   const resendApiKey = cleanEnv(process.env.RESEND_API_KEY);
   if (resendApiKey) {
-    const from = cleanEnv(process.env.EMAIL_FROM || process.env.RESEND_FROM) || 'Mingleo <onboarding@resend.dev>';
+    const from = cleanEnv(process.env.EMAIL_FROM || process.env.RESEND_FROM) || 'RandomVibz <onboarding@resend.dev>';
     const resendUrl =
       process.env.NODE_ENV === 'test' && cleanEnv(process.env.MINGLEO_RESEND_API_URL)
         ? cleanEnv(process.env.MINGLEO_RESEND_API_URL)
@@ -322,7 +322,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
           Accept: 'application/json',
         },
         body: JSON.stringify({
-          sender: { name: 'Mingleo', email: resolvedSenderEmail },
+          sender: { name: 'RandomVibz', email: resolvedSenderEmail },
           to: [{ email: normalizedTo, name: payload.name || normalizedTo }],
           subject,
           htmlContent: html,
@@ -373,7 +373,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
         },
         body: JSON.stringify({
           personalizations: [{ to: [{ email: normalizedTo }] }],
-          from: { email: senderEmail, name: 'Mingleo' },
+          from: { email: senderEmail, name: 'RandomVibz' },
           subject,
           content: [
             { type: 'text/plain', value: text },
@@ -419,7 +419,7 @@ export async function sendVerificationEmail(payload: VerificationEmailPayload): 
       : primaryPort === 465;
     const from =
       cleanEnv(process.env.EMAIL_FROM || process.env.SMTP_FROM) ||
-      (smtpUser ? `Mingleo <${smtpUser}>` : 'Mingleo <no-reply@mingleo.app>');
+      (smtpUser ? `RandomVibz <${smtpUser}>` : 'RandomVibz <no-reply@randomvibz.app>');
 
     const mailOptions = {
       from,

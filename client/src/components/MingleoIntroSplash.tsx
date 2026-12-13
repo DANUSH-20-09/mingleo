@@ -86,7 +86,7 @@ export const MingleoIntroSplash: React.FC<MingleoIntroSplashProps> = ({ onComple
               className="text-4xl sm:text-5xl font-black tracking-[0.15em] leading-tight mb-2 uppercase"
             >
               <span className="bg-gradient-to-r from-[#00d2ff] via-[#6366f1] to-[#ff007f] bg-clip-text text-transparent drop-shadow-sm">
-                Mingleo
+                RandomVibz
               </span>
             </motion.h1>
 
@@ -97,7 +97,7 @@ export const MingleoIntroSplash: React.FC<MingleoIntroSplashProps> = ({ onComple
               transition={{ delay: 0.35, duration: 0.5 }}
               className="text-sm sm:text-base text-slate-300 font-medium tracking-wide mb-6"
             >
-              Random Video Chat • Real Human Connections
+              Meet Random. Connect Naturally. Feel the Vibe.
             </motion.p>
 
             {/* Feature Pills */}
@@ -145,7 +145,7 @@ export const MingleoIntroSplash: React.FC<MingleoIntroSplashProps> = ({ onComple
               onClick={handleFinish}
               className="mt-6 px-6 py-2 rounded-full bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white text-xs font-bold uppercase tracking-wider shadow-lg shadow-blue-500/25 transition-all"
             >
-              Enter Mingleo Now →
+              Enter RandomVibz Now →
             </motion.button>
           </div>
         </motion.div>

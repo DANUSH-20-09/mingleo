@@ -45,7 +45,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ isOpen, onClose }) => {
             Guest Profile & Sign In
           </h3>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Mingleo is 100% anonymous & free. Customize your stranger chat handle:
+            RandomVibz is 100% anonymous & free. Customize your stranger chat handle:
           </p>
         </div>
 

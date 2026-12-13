@@ -66,7 +66,7 @@ export const MingleoLogo: React.FC<MingleoLogoProps> = ({
         <ellipse cx="24" cy="34" rx="3.5" ry="2.5" fill="#ffffff" opacity="0.9" />
       </svg>
 
-      {/* Mingleo Brand Name Typography */}
+      {/* RandomVibz Brand Name Typography */}
       {showText && (
         <span
           className={`font-black tracking-tight flex items-baseline ${
@@ -74,10 +74,10 @@ export const MingleoLogo: React.FC<MingleoLogoProps> = ({
           }`}
         >
           <span className="text-white font-extrabold transition-colors">
-            Mingle
+            Random
           </span>
-          <span className="bg-gradient-to-tr from-brand-pink via-brand-purple to-brand-cyan bg-clip-text text-transparent font-black ml-[1px]">
-            o
+          <span className="bg-gradient-to-tr from-brand-pink via-brand-purple to-brand-cyan bg-clip-text text-transparent font-black">
+            Vibz
           </span>
         </span>
       )}

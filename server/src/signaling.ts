@@ -331,7 +331,7 @@ export function setupSignaling(io: Server, matchmaker: Matchmaker) {
       store.blockUser(socket.id, data.reportedSocketId);
 
       socket.emit('report_confirmed', {
-        message: 'Thank you for keeping VibeConnect safe. User has been reported and blocked.'
+        message: 'Thank you for keeping RandomVibz safe. User has been reported and blocked.'
       });
     });
 

@@ -121,10 +121,10 @@ const shouldServeClient = process.env.SERVE_CLIENT === 'true' && fs.existsSync(c
 if (shouldServeClient) {
   app.use(express.static(clientDistDir));
 } else {
-  // Root route returns HTTP 200 (for Render health checks) and directs browser visitors to Mingleo
+  // Root route returns HTTP 200 (for Render health checks) and directs browser visitors to RandomVibz
   app.get('/', (_req: Request, res: Response) => {
     res.status(200).send(
-      `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${PUBLIC_APP_URL}"><title>Mingleo</title></head><body style="font-family:sans-serif;background:#070b14;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><p>Redirecting to <a href="${PUBLIC_APP_URL}" style="color:#22d3ee">${PUBLIC_APP_URL}</a>...</p></div><script>window.location.replace(${JSON.stringify(PUBLIC_APP_URL)});</script></body></html>`
+      `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="0; url=${PUBLIC_APP_URL}"><title>RandomVibz</title></head><body style="font-family:sans-serif;background:#070b14;color:#e2e8f0;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="text-align:center"><p>Redirecting to <a href="${PUBLIC_APP_URL}" style="color:#22d3ee">${PUBLIC_APP_URL}</a>...</p></div><script>window.location.replace(${JSON.stringify(PUBLIC_APP_URL)});</script></body></html>`
     );
   });
 }
@@ -133,7 +133,7 @@ if (shouldServeClient) {
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
-    appName: 'VibeConnect',
+    appName: 'RandomVibz',
     timestamp: new Date().toISOString(),
     uptime: process.uptime()
   });

@@ -24,7 +24,7 @@ export const AboutPrivacyModal: React.FC<AboutPrivacyModalProps> = ({ isOpen, on
       onClick={onClose}
       role="dialog"
       aria-modal="true"
-      aria-label="About Mingleo and Privacy Policy"
+      aria-label="About RandomVibz and Privacy Policy"
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-dark-950/80 backdrop-blur-md"
     >
       <div
